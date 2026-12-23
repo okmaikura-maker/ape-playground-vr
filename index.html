@@ -1,0 +1,1293 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>APE PLAYGROUND VR</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--ink:#f3efe2;--dim:#a39f90;--banana:#ffc933;--leaf:#7fc46a;--bad:#ff8a70}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:var(--ink);overflow:hidden;font-family:"Segoe UI","Hiragino Sans","Yu Gothic UI","Noto Sans CJK JP",system-ui,sans-serif}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#menu{position:fixed;inset:0;background:#000;overflow:auto;padding:clamp(20px,6vw,84px);display:flex;flex-direction:column;justify-content:center;z-index:5}
+#menu[hidden],#hud[hidden],#pause[hidden],#toast[hidden]{display:none}
+h1{margin:0;font-weight:900;font-size:clamp(44px,10.5vw,148px);line-height:.86;letter-spacing:-.045em;text-wrap:balance}
+h1 b{display:block;color:var(--banana);font-weight:900}
+#status{margin:26px 0 0;font-size:17px;line-height:1.6;max-width:60ch;min-height:3.2em}
+#status.bad{color:var(--bad)}
+#bar{height:4px;width:min(420px,80vw);background:#2a2822;margin-top:22px}
+#bar i{display:block;height:100%;width:100%;background:var(--banana);transform:scaleX(0);transform-origin:left;transition:transform .15s}
+#actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+#actions[hidden]{display:none}
+button{font:inherit;font-weight:800;font-size:18px;min-height:56px;padding:0 28px;border-radius:4px;border:2px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button.main{background:var(--banana);border-color:var(--banana);color:#17130a}
+button:hover:not(:disabled){filter:brightness(1.15)}
+button:active:not(:disabled){transform:translateY(2px)}
+button:focus-visible{outline:3px solid var(--leaf);outline-offset:3px}
+button:disabled{opacity:.38;cursor:not-allowed}
+#how{margin:30px 0 0;color:var(--dim);font-size:15px;line-height:1.75;max-width:66ch}
+#how strong{color:var(--ink)}
+#hud{position:fixed;left:12px;top:12px;z-index:2;background:rgba(12,11,8,.74);padding:10px 14px;border-radius:4px;font:13px/1.55 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;pointer-events:none;display:grid;grid-template-columns:auto auto;column-gap:18px}
+#hud span:nth-child(odd){color:var(--dim)}
+#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #0008;z-index:1;pointer-events:none}
+#pause{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:3;background:rgba(12,11,8,.86);padding:14px 18px;border-radius:4px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;width:max-content;max-width:94vw;font-size:14px}
+#pause button{min-height:40px;font-size:14px;padding:0 16px}
+#toast{position:fixed;left:50%;top:14%;transform:translateX(-50%);z-index:3;font-weight:800;font-size:24px;text-shadow:0 2px 10px #000;pointer-events:none;text-align:center}
+@media (prefers-reduced-motion:reduce){#bar i{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="APE PLAYGROUND VR ゲーム画面"></canvas>
+<div id="cross"></div>
+<div id="hud" hidden></div>
+<div id="toast" hidden role="status"></div>
+<div id="pause" hidden><span>画面をクリックで視点操作。WASD 移動、Space ジャンプ、左 / 右クリックで手を伸ばす (壁では押したままマウスを下へ)、F で投げる、H で情報表示、R で復帰</span><button id="btnBack">メニューへ戻る</button></div>
+<main id="menu">
+  <h1>APE <b>PLAYGROUND</b> VR</h1>
+  <p id="status" role="status">読み込み中</p>
+  <div id="bar"><i></i></div>
+  <div id="actions" hidden>
+    <button id="btnVR" class="main" disabled>ENTER VR</button>
+    <button id="btnPC">PCで遊ぶ</button>
+  </div>
+  <p id="how"><strong>脚はありません。手だけで動きます。</strong><br>床を後ろへかけば前へ、壁を下へ引けば上へ。強く押せば、そのまま跳べます。<br>グリップでつかんで投げる。左手の X / Y でメニュー。右スティックで向きを変える。</p>
+</main>
+<script>
+'use strict';
+(() => {
+/* ============================================================================
+   MATH  -  すべて出力先を引数で受け取り、毎フレームの割り当てを避ける
+   ========================================================================== */
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const fin = (v, d = 0) => Number.isFinite(v) ? v : d;
+const lerp = (a, b, t) => a + (b - a) * t;
+const V3 = () => new Float64Array(3);
+const Q4 = () => { const q = new Float64Array(4); q[3] = 1; return q; };
+const vset = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; };
+const vcopy = (o, a) => { o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; return o; };
+const vadd = (o, a, b) => { o[0] = a[0] + b[0]; o[1] = a[1] + b[1]; o[2] = a[2] + b[2]; return o; };
+const vsub = (o, a, b) => { o[0] = a[0] - b[0]; o[1] = a[1] - b[1]; o[2] = a[2] - b[2]; return o; };
+const vmad = (o, a, b, s) => { o[0] = a[0] + b[0] * s; o[1] = a[1] + b[1] * s; o[2] = a[2] + b[2] * s; return o; };
+const vscale = (o, a, s) => { o[0] = a[0] * s; o[1] = a[1] * s; o[2] = a[2] * s; return o; };
+const vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vlen = a => Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+const vdist = (a, b) => { const x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return Math.sqrt(x * x + y * y + z * z); };
+const vcross = (o, a, b) => { const x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0]; o[0] = x; o[1] = y; o[2] = z; return o; };
+const vnorm = o => { const l = vlen(o); if (l > 1e-9) { o[0] /= l; o[1] /= l; o[2] /= l; } else { o[0] = 0; o[1] = 1; o[2] = 0; } return o; };
+const vfinite = a => Number.isFinite(a[0] + a[1] + a[2]);
+/** NaN / Infinity を 0 に落とし、長さを max に制限する */
+const vclamp = (o, max) => {
+  if (!vfinite(o)) return vset(o, 0, 0, 0);
+  const l = vlen(o); if (l > max && l > 0) vscale(o, o, max / l); return o;
+};
+const qcopy = (o, a) => { o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; o[3] = a[3]; return o; };
+const qnorm = q => { const l = Math.hypot(q[0], q[1], q[2], q[3]); if (!(l > 1e-9) || !Number.isFinite(l)) { q[0] = q[1] = q[2] = 0; q[3] = 1; } else { q[0] /= l; q[1] /= l; q[2] /= l; q[3] /= l; } return q; };
+const qmul = (o, a, b) => {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3], bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  o[0] = aw * bx + ax * bw + ay * bz - az * by; o[1] = aw * by - ax * bz + ay * bw + az * bx;
+  o[2] = aw * bz + ax * by - ay * bx + az * bw; o[3] = aw * bw - ax * bx - ay * by - az * bz; return o;
+};
+const qconj = (o, a) => { o[0] = -a[0]; o[1] = -a[1]; o[2] = -a[2]; o[3] = a[3]; return o; };
+const qrot = (o, q, v) => {
+  const x = v[0], y = v[1], z = v[2], qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+  const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
+  o[0] = x + qw * tx + qy * tz - qz * ty; o[1] = y + qw * ty + qz * tx - qx * tz; o[2] = z + qw * tz + qx * ty - qy * tx; return o;
+};
+const qyaw = (o, a) => { o[0] = 0; o[1] = Math.sin(a / 2); o[2] = 0; o[3] = Math.cos(a / 2); return o; };
+const qyawpitch = (o, y, p) => { const sy = Math.sin(y / 2), cy = Math.cos(y / 2), sp = Math.sin(p / 2), cp = Math.cos(p / 2); o[0] = cy * sp; o[1] = sy * cp; o[2] = -sy * sp; o[3] = cy * cp; return o; };
+const qintegrate = (q, w, h) => {
+  const x = w[0] * h * .5, y = w[1] * h * .5, z = w[2] * h * .5, a = q[0], b = q[1], c = q[2], d = q[3];
+  q[0] = a + x * d + y * c - z * b; q[1] = b + y * d + z * a - x * c; q[2] = c + z * d + x * b - y * a; q[3] = d - x * a - y * b - z * c; return qnorm(q);
+};
+const _qd = Q4(), _qc = Q4();
+/** 2つの姿勢差から角速度を求める */
+const angVel = (o, from, to, dt) => {
+  qmul(_qd, to, qconj(_qc, from)); const s = _qd[3] < 0 ? -1 : 1;
+  const x = _qd[0] * s, y = _qd[1] * s, z = _qd[2] * s, l = Math.hypot(x, y, z);
+  if (l < 1e-6 || dt < 1e-5) return vset(o, 0, 0, 0);
+  const a = 2 * Math.atan2(l, _qd[3] * s) / (l * dt); vset(o, x * a, y * a, z * a); return vclamp(o, 40);
+};
+const mat = () => { const m = new Float32Array(16); m[0] = m[5] = m[10] = m[15] = 1; return m; };
+const mmul = (o, a, b) => {
+  for (let c = 0; c < 4; c++) { const x = b[c * 4], y = b[c * 4 + 1], z = b[c * 4 + 2], w = b[c * 4 + 3];
+    for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * x + a[4 + r] * y + a[8 + r] * z + a[12 + r] * w; }
+  return o;
+};
+/** 剛体行列の逆 (回転の転置) */
+const minvRigid = (o, m) => {
+  o[0] = m[0]; o[1] = m[4]; o[2] = m[8]; o[3] = 0; o[4] = m[1]; o[5] = m[5]; o[6] = m[9]; o[7] = 0; o[8] = m[2]; o[9] = m[6]; o[10] = m[10]; o[11] = 0;
+  o[12] = -(m[0] * m[12] + m[1] * m[13] + m[2] * m[14]); o[13] = -(m[4] * m[12] + m[5] * m[13] + m[6] * m[14]); o[14] = -(m[8] * m[12] + m[9] * m[13] + m[10] * m[14]); o[15] = 1; return o;
+};
+const mfromRT = (o, q, p) => {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  o[0] = 1 - 2 * (y * y + z * z); o[1] = 2 * (x * y + z * w); o[2] = 2 * (x * z - y * w); o[3] = 0;
+  o[4] = 2 * (x * y - z * w); o[5] = 1 - 2 * (x * x + z * z); o[6] = 2 * (y * z + x * w); o[7] = 0;
+  o[8] = 2 * (x * z + y * w); o[9] = 2 * (y * z - x * w); o[10] = 1 - 2 * (x * x + y * y); o[11] = 0;
+  o[12] = p[0]; o[13] = p[1]; o[14] = p[2]; o[15] = 1; return o;
+};
+const mpersp = (o, fovy, asp, n, f) => { const t = 1 / Math.tan(fovy / 2); o.fill(0); o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f); return o; };
+let seed = 1337;
+const srand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+/* ============================================================================
+   MATERIALS  -  mu: 手の摩擦 / rest: 反発 / adh: ぶら下がるための吸着 / layer: 法線テクスチャ層
+   ========================================================================== */
+const MAT = {
+  concrete: { name: 'concrete', mu: 1.0, rest: .02, adh: 1.0, layer: 0, spec: .18 },
+  moss:     { name: 'moss rock', mu: 1.6, rest: 0, adh: 1.5, layer: 1, spec: .05 },
+  metal:    { name: 'metal', mu: .62, rest: .05, adh: .7, layer: 2, spec: .8 },
+  ice:      { name: 'ice', mu: .045, rest: .03, adh: .05, layer: 3, spec: 1.0 },
+  rubber:   { name: 'rubber', mu: 1.25, rest: 1.02, adh: 1.0, layer: 4, spec: .22 },
+  wood:     { name: 'wood', mu: 1.25, rest: .02, adh: 1.3, layer: 5, spec: .12 },
+  grass:    { name: 'grass', mu: 1.0, rest: 0, adh: 0, layer: 6, spec: .03 },
+  brick:    { name: 'brick', mu: 1.15, rest: .02, adh: 1.1, layer: 7, spec: .1 },
+  leaf:     { name: 'leaf', mu: 1.2, rest: .25, adh: 1.2, layer: 6, spec: .06 }
+};
+
+/* ============================================================================
+   COLLISION  -  距離関数(SDF)による共通衝突。床・壁・柱・天井・坂をすべて同じ経路で扱う
+   ========================================================================== */
+const PLANE = 0, BOX = 1, CYL = 2, CAPS = 3, SPHERE = 4;
+const Collision = {
+  cols: [], nx: 0, ny: 1, nz: 0, hit: null,
+  CELL: 3, GN: 32, grid: [], stamp: null, stampId: 0,
+  /** 点 (x,y,z) からコライダー表面までの符号付き距離。法線は nx,ny,nz に書く */
+  sdf(c, x, y, z) {
+    if (c.type === PLANE) { this.nx = 0; this.ny = 1; this.nz = 0; return y - c.y; }
+    let lx = x - c.x, ly = y - c.y, lz = z - c.z, l, nx = 0, ny = 0, nz = 0, d;
+    if (c.type === SPHERE) {
+      l = Math.sqrt(lx * lx + ly * ly + lz * lz);
+      if (l < 1e-7) { this.nx = 0; this.ny = 1; this.nz = 0; return -c.r; }
+      this.nx = lx / l; this.ny = ly / l; this.nz = lz / l; return l - c.r;
+    }
+    if (c.type === CAPS) {
+      const t = clamp((lx * c.dx + ly * c.dy + lz * c.dz) / c.dd, 0, 1);
+      lx -= c.dx * t; ly -= c.dy * t; lz -= c.dz * t; l = Math.sqrt(lx * lx + ly * ly + lz * lz);
+      if (l < 1e-7) { this.nx = 1; this.ny = 0; this.nz = 0; return -c.r; }
+      this.nx = lx / l; this.ny = ly / l; this.nz = lz / l; return l - c.r;
+    }
+    if (c.type === CYL) {
+      l = Math.sqrt(lx * lx + lz * lz); const ux = l > 1e-7 ? lx / l : 1, uz = l > 1e-7 ? lz / l : 0;
+      const dr = l - c.r, dy = Math.abs(ly) - c.hy, sy = ly < 0 ? -1 : 1;
+      if (dr <= 0 && dy <= 0) { if (dr > dy) { this.nx = ux; this.ny = 0; this.nz = uz; return dr; } this.nx = 0; this.ny = sy; this.nz = 0; return dy; }
+      const a = dr > 0 ? dr : 0, b = dy > 0 ? dy : 0; d = Math.sqrt(a * a + b * b) || 1e-9;
+      this.nx = ux * a / d; this.ny = sy * b / d; this.nz = uz * a / d; return d;
+    }
+    const R = c.R;
+    if (R) { const a = lx, b = ly, e = lz; lx = R[0] * a + R[1] * b + R[2] * e; ly = R[4] * a + R[5] * b + R[6] * e; lz = R[8] * a + R[9] * b + R[10] * e; }
+    const sx = lx < 0 ? -1 : 1, sy = ly < 0 ? -1 : 1, sz = lz < 0 ? -1 : 1;
+    const ax = Math.abs(lx) - c.hx, ay = Math.abs(ly) - c.hy, az = Math.abs(lz) - c.hz;
+    if (ax <= 0 && ay <= 0 && az <= 0) { if (ax >= ay && ax >= az) { nx = sx; d = ax; } else if (ay >= az) { ny = sy; d = ay; } else { nz = sz; d = az; } }
+    else { const a = ax > 0 ? ax : 0, b = ay > 0 ? ay : 0, e = az > 0 ? az : 0; d = Math.sqrt(a * a + b * b + e * e) || 1e-9; nx = sx * a / d; ny = sy * b / d; nz = sz * e / d; }
+    if (R) { const a = nx, b = ny, e = nz; nx = R[0] * a + R[4] * b + R[8] * e; ny = R[1] * a + R[5] * b + R[9] * e; nz = R[2] * a + R[6] * b + R[10] * e; }
+    this.nx = nx; this.ny = ny; this.nz = nz; return d;
+  },
+  buildGrid() {
+    const N = this.GN, half = N * this.CELL / 2; this.grid = []; for (let i = 0; i < N * N; i++) this.grid.push([]);
+    this.stamp = new Int32Array(this.cols.length);
+    this.cols.forEach((c, i) => {
+      if (c.type === PLANE) return;
+      const ix = v => clamp(Math.floor((v + half) / this.CELL), 0, N - 1), m = .6;
+      for (let gx = ix(c.min[0] - m); gx <= ix(c.max[0] + m); gx++) for (let gz = ix(c.min[2] - m); gz <= ix(c.max[2] + m); gz++) this.grid[gz * N + gx].push(i);
+    });
+  },
+  /** 半径 r 内の候補を再利用配列 out に集める。返り値は件数。地面平面は必ず含む */
+  query(x, y, z, r, out) {
+    const N = this.GN, half = N * this.CELL / 2, id = ++this.stampId; let n = 0; out[n++] = this.cols[0];
+    const x0 = clamp(Math.floor((x - r + half) / this.CELL), 0, N - 1), x1 = clamp(Math.floor((x + r + half) / this.CELL), 0, N - 1);
+    const z0 = clamp(Math.floor((z - r + half) / this.CELL), 0, N - 1), z1 = clamp(Math.floor((z + r + half) / this.CELL), 0, N - 1);
+    for (let gz = z0; gz <= z1; gz++) for (let gx = x0; gx <= x1; gx++) {
+      const cell = this.grid[gz * N + gx];
+      for (let k = 0; k < cell.length; k++) {
+        const i = cell[k]; if (this.stamp[i] === id) continue; this.stamp[i] = id; const c = this.cols[i];
+        if (x + r < c.min[0] || x - r > c.max[0] || y + r < c.min[1] || y - r > c.max[1] || z + r < c.min[2] || z - r > c.max[2]) continue;
+        out[n++] = c;
+      }
+    }
+    return n;
+  },
+  /** 候補の中で最も近い面。法線とコライダーを this に残す */
+  nearest(list, n, x, y, z) {
+    let best = 1e9, bx = 0, by = 1, bz = 0, bc = null;
+    for (let i = 0; i < n; i++) { const d = this.sdf(list[i], x, y, z); if (d < best) { best = d; bx = this.nx; by = this.ny; bz = this.nz; bc = list[i]; } }
+    this.nx = bx; this.ny = by; this.nz = bz; this.hit = bc; return best;
+  },
+  /** 球 p を全候補の外へ押し出す */
+  depenetrate(p, r, list, n) {
+    for (let k = 0; k < 4; k++) { const d = this.nearest(list, n, p[0], p[1], p[2]) - r; if (d >= -1e-5) return; p[0] -= this.nx * d; p[1] -= this.ny * d; p[2] -= this.nz * d; }
+  },
+  /** 球を p から to へ保守的前進。面へ向かって触れたら true (p は接触点で停止)。高速でも貫通しない */
+  sweep(p, to, r, skin, list, n) {
+    let dx = to[0] - p[0], dy = to[1] - p[1], dz = to[2] - p[2]; const L = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (L < 1e-7) return this.nearest(list, n, p[0], p[1], p[2]) - r < 0;
+    dx /= L; dy /= L; dz /= L; let t = 0;
+    for (let k = 0; k < 40; k++) {
+      const d = this.nearest(list, n, p[0], p[1], p[2]) - r;
+      if (d <= skin && (dx * this.nx + dy * this.ny + dz * this.nz < -.02 || d < -.004)) return true;
+      if (t >= L) return false;
+      const s = Math.min(d > .012 ? d : .012, L - t); p[0] += dx * s; p[1] += dy * s; p[2] += dz * s; t += s;
+    }
+    return false;
+  }
+};
+
+/* ============================================================================
+   WORLD  -  コライダーと描画メッシュを同じ定義から作る (見た目 = 当たり判定)
+   ========================================================================== */
+class MeshBuilder {
+  constructor() { this.v = []; this.i = []; this.n = 0; }
+  vert(px, py, pz, nx, ny, nz, tx, ty, tz, u, v, col, m, em = 0) {
+    this.v.push(px, py, pz, nx, ny, nz, tx, ty, tz, u, v, (col >> 16 & 255) / 255, (col >> 8 & 255) / 255, (col & 255) / 255, m.layer, m.spec, em); return this.n++;
+  }
+  box(hx, hy, hz, col, m, xf, sub = 0, top = col, em = 0) {
+    const F = [[0, 1, 2, 1], [0, 1, 2, -1], [1, 0, 2, 1], [1, 0, 2, -1], [2, 0, 1, 1], [2, 0, 1, -1]], H = [hx, hy, hz], p = V3(), nn = V3(), tt = V3();
+    for (const [a, b, c, s] of F) {
+      // 側面は v 軸を必ず上方向へ向け、レンガや木目の向きをそろえる
+      let ua = a === 0 ? 2 : a === 1 ? 0 : 0, va = a === 1 ? 2 : 1;
+      const nu = sub ? Math.max(1, Math.ceil(H[ua] * 2 / sub)) : 1, nv = sub ? Math.max(1, Math.ceil(H[va] * 2 / sub)) : 1, base = this.n;
+      for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+        const q = [0, 0, 0]; q[a] = H[a] * s; q[ua] = lerp(-H[ua], H[ua], i / nu); q[va] = lerp(-H[va], H[va], j / nv);
+        vset(p, q[0], q[1], q[2]); vset(nn, 0, 0, 0); nn[a] = s; vset(tt, 0, 0, 0); tt[ua] = 1; const u = (q[ua] + (xf ? xf.p[ua] : 0)) / 2, v = (q[va] + (xf ? xf.p[va] : 0)) / 2;
+        if (xf) { if (xf.q) { qrot(p, xf.q, p); qrot(nn, xf.q, nn); qrot(tt, xf.q, tt); } vadd(p, p, xf.p); }
+        this.vert(p[0], p[1], p[2], nn[0], nn[1], nn[2], tt[0], tt[1], tt[2], u, v, a === 1 && s > 0 ? top : col, m, em);
+      }
+      const e1 = V3(), e2 = V3(); e1[ua] = 1; e2[va] = 1; vcross(e1, e1, e2); const flip = e1[a] * s < 0;
+      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { const A = base + j * (nu + 1) + i, B = A + 1, C = A + nu + 1, D = C + 1; if (flip) this.i.push(A, C, B, B, C, D); else this.i.push(A, B, C, B, D, C); }
+    }
+  }
+  /** 中心線と半径で管を作る。円柱・カプセル・幹・指・バナナに共用 */
+  tube(pts, rad, sides, col, m, uTiles = 1, em = 0) {
+    const base = this.n, K = pts.length, d = V3(), r = V3(), u = V3(), n = V3(); let len = 0; vset(r, 0, 0, 0);
+    for (let k = 0; k < K; k++) {
+      const a = pts[Math.max(0, k - 1)], b = pts[Math.min(K - 1, k + 1)]; vnorm(vsub(d, b, a)); if (k) len += vdist(pts[k], pts[k - 1]);
+      if (k === 0) { vset(u, Math.abs(d[1]) > .9 ? 1 : 0, Math.abs(d[1]) > .9 ? 0 : 1, 0); vnorm(vcross(r, d, u)); } else { vmad(r, r, d, -vdot(r, d)); vnorm(r); }
+      vcross(u, r, d);
+      const slope = k === 0 ? (rad[1] - rad[0]) / (vdist(pts[1], pts[0]) || 1) : k === K - 1 ? (rad[k] - rad[k - 1]) / (vdist(pts[k], pts[k - 1]) || 1) : (rad[k + 1] - rad[k - 1]) / (vdist(pts[k + 1], pts[k - 1]) || 1);
+      for (let s = 0; s <= sides; s++) {
+        const an = s / sides * Math.PI * 2, c = Math.cos(an), q = Math.sin(an); vset(n, r[0] * c + u[0] * q, r[1] * c + u[1] * q, r[2] * c + u[2] * q);
+        const px = pts[k][0] + n[0] * rad[k], py = pts[k][1] + n[1] * rad[k], pz = pts[k][2] + n[2] * rad[k];
+        const tx = -r[0] * q + u[0] * c, ty = -r[1] * q + u[1] * c, tz = -r[2] * q + u[2] * c; vmad(n, n, d, -slope); vnorm(n);
+        this.vert(px, py, pz, n[0], n[1], n[2], tx, ty, tz, s / sides * uTiles, len / 2, col, m, em);
+      }
+    }
+    for (let k = 0; k < K - 1; k++) for (let s = 0; s < sides; s++) { const A = base + k * (sides + 1) + s, B = A + 1, C = A + sides + 1, D = C + 1; this.i.push(A, C, B, B, C, D); }
+  }
+  disc(x, y, z, r, up, sides, col, m) {
+    const c = this.vert(x, y, z, 0, up, 0, 1, 0, 0, x / 2, z / 2, col, m);
+    for (let s = 0; s <= sides; s++) { const a = s / sides * Math.PI * 2, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r; const k = this.vert(px, y, pz, 0, up, 0, 1, 0, 0, px / 2, pz / 2, col, m); if (s) { if (up > 0) this.i.push(c, k, k - 1); else this.i.push(c, k - 1, k); } }
+  }
+  /** 楕円体。wob で葉のかたまり用に表面をゆらす */
+  ball(cx, cy, cz, rx, ry, rz, seg, ring, col, m, em = 0, wob = 0, q = null) {
+    const base = this.n, p = V3(), n = V3(), t = V3();
+    for (let j = 0; j <= ring; j++) for (let i = 0; i <= seg; i++) {
+      const th = j / ring * Math.PI, ph = i / seg * Math.PI * 2, st = Math.sin(th), x = st * Math.cos(ph), y = Math.cos(th), z = st * Math.sin(ph);
+      const w = 1 + wob * (Math.sin(ph * 5 + th * 7) * .6 + Math.sin(ph * 3 - th * 11) * .4) * st;
+      vset(p, x * rx * w, y * ry * w, z * rz * w); vnorm(vset(n, x / rx, y / ry, z / rz)); if (wob) { n[0] += wob * 3 * Math.cos(ph * 5 + th * 7) * st; n[1] += wob * 2.4 * Math.sin(ph * 3 - th * 11) * st; vnorm(n); } vset(t, -Math.sin(ph), 0, Math.cos(ph));
+      if (q) { qrot(p, q, p); qrot(n, q, n); qrot(t, q, t); }
+      this.vert(p[0] + cx, p[1] + cy, p[2] + cz, n[0], n[1], n[2], t[0], t[1], t[2], i / seg * Math.max(1, Math.round(rx * 3)), j / ring * Math.max(.5, ry * 1.6), col, m, em);
+    }
+    for (let j = 0; j < ring; j++) for (let i = 0; i < seg; i++) { const A = base + j * (seg + 1) + i, B = A + 1, C = A + seg + 1, D = C + 1; if (j) this.i.push(A, B, C); if (j < ring - 1) this.i.push(B, D, C); }
+  }
+  /** 36byte/頂点に詰める。aoFn があれば頂点ごとに環境遮蔽を焼き込む */
+  pack(aoFn) {
+    const S = 17, buf = new ArrayBuffer(this.n * 36), f = new Float32Array(buf), b8 = new Int8Array(buf), u8 = new Uint8Array(buf), V = this.v;
+    const s8 = x => clamp(Math.round(fin(x) * 127), -127, 127), c8 = x => clamp(Math.round(fin(x) * 255), 0, 255);
+    for (let k = 0; k < this.n; k++) {
+      const a = k * S, w = k * 9, b = k * 36; f[w] = V[a]; f[w + 1] = V[a + 1]; f[w + 2] = V[a + 2];
+      b8[b + 12] = s8(V[a + 3]); b8[b + 13] = s8(V[a + 4]); b8[b + 14] = s8(V[a + 5]); b8[b + 16] = s8(V[a + 6]); b8[b + 17] = s8(V[a + 7]); b8[b + 18] = s8(V[a + 8]);
+      f[w + 5] = V[a + 9]; f[w + 6] = V[a + 10]; u8[b + 28] = c8(V[a + 11]); u8[b + 29] = c8(V[a + 12]); u8[b + 30] = c8(V[a + 13]);
+      u8[b + 31] = c8(aoFn ? aoFn(V[a], V[a + 1], V[a + 2], V[a + 3], V[a + 4], V[a + 5]) : 1); u8[b + 32] = V[a + 14]; u8[b + 33] = c8(V[a + 15]); u8[b + 34] = c8(V[a + 16]);
+    }
+    return { vb: buf, ib: new Uint32Array(this.i), count: this.i.length };
+  }
+}
+
+const BOARD = vset(V3(), -2.7, 1.25, 10.1), BOARD_YAW = .846;
+const World = {
+  spawn: vset(V3(), 0, .95, 12.5), chunks: [], staticMesh: null, protos: {}, fruits: [], fruitGot: 0, startT: 0, clearT: 0,
+  parts: [],
+  add(c, build) {
+    c.min = c.min || [-1e9, -1e9, -1e9]; c.max = c.max || [1e9, 1e9, 1e9]; Collision.cols.push(c);
+    if (build) this.parts.push({ x: c.x, z: c.z, build }); return c;
+  },
+  box(x, y, z, w, h, d, m, col, o = {}) {
+    const hx = w / 2, hy = h / 2, hz = d / 2, xf = { p: [x, y, z], q: o.q || null }; let R = null, ex = hx, ey = hy, ez = hz;
+    if (o.q) { R = mfromRT(mat(), o.q, [0, 0, 0]); ex = Math.abs(R[0]) * hx + Math.abs(R[4]) * hy + Math.abs(R[8]) * hz; ey = Math.abs(R[1]) * hx + Math.abs(R[5]) * hy + Math.abs(R[9]) * hz; ez = Math.abs(R[2]) * hx + Math.abs(R[6]) * hy + Math.abs(R[10]) * hz; }
+    // 長い壁は描画だけ分割し、チャンクカリングを効かせる
+    const c = { type: BOX, x, y, z, hx, hy, hz, R, mat: m, min: [x - ex, y - ey, z - ez], max: [x + ex, y + ey, z + ez] };
+    return this.add(c, mb => mb.box(hx, hy, hz, col, m, xf, o.sub || 1.1, o.top || col, o.em || 0));
+  },
+  cyl(x, y, z, r, h, m, col, top = col) {
+    return this.add({ type: CYL, x, y, z, r, hy: h / 2, mat: m, min: [x - r, y - h / 2, z - r], max: [x + r, y + h / 2, z + r] }, mb => {
+      const K = Math.max(2, Math.ceil(h / 1.1) + 1), p = [], q = []; for (let i = 0; i < K; i++) { p.push([x, y - h / 2 + h * i / (K - 1), z]); q.push(r); }
+      const s = r > .3 ? 20 : 8; mb.tube(p, q, s, col, m, Math.max(1, Math.round(Math.PI * r))); mb.disc(x, y + h / 2, z, r, 1, s, top, m); mb.disc(x, y - h / 2, z, r, -1, s, col, m);
+    });
+  },
+  caps(a, b, r, m, col) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    return this.add({ type: CAPS, x: a[0], y: a[1], z: a[2], dx, dy, dz, dd: dx * dx + dy * dy + dz * dz || 1e-6, r, mat: m, min: [0, 1, 2].map(i => Math.min(a[i], b[i]) - r), max: [0, 1, 2].map(i => Math.max(a[i], b[i]) + r) }, mb => {
+      const p = [], q = [], L = Math.sqrt(dx * dx + dy * dy + dz * dz), at = t => [a[0] + dx * t, a[1] + dy * t, a[2] + dz * t], e = r / L;
+      for (const [t, s] of [[-e, .02], [-e * .7, .71], [0, 1]]) { p.push(at(t)); q.push(r * s); }
+      const K = Math.ceil(L / 1.2); for (let i = 1; i < K; i++) { p.push(at(i / K)); q.push(r); }
+      for (const [t, s] of [[1, 1], [1 + e * .7, .71], [1 + e, .02]]) { p.push(at(t)); q.push(r * s); }
+      mb.tube(p, q, r > .3 ? 14 : 8, col, m, Math.max(1, Math.round(Math.PI * r)));
+    });
+  },
+  foliage(x, y, z, r, col) {
+    return this.add({ type: SPHERE, x, y, z, r: r * .93, mat: MAT.leaf, min: [x - r, y - r, z - r], max: [x + r, y + r, z + r] }, mb => mb.ball(x, y, z, r, r * .9, r, 16, 10, col, MAT.leaf, 0, .07));
+  },
+  tree(x, z, s, col) {
+    const W = MAT.wood, B = 0x7a4f33;
+    this.caps([x, 0, z], [x, 6 * s, z], .55 * s, W, B);
+    this.caps([x, 3.6 * s, z], [x - 2.8 * s, 5.6 * s, z - 1 * s], .2 * s, W, B); this.caps([x, 4.2 * s, z], [x + 2.4 * s, 6.3 * s, z - 1.6 * s], .2 * s, W, B); this.caps([x, 4.8 * s, z], [x - .6 * s, 7.2 * s, z + 2.4 * s], .2 * s, W, B);
+    this.foliage(x - 3 * s, 6.3 * s, z - 1.1 * s, 1.5 * s, col); this.foliage(x + 2.6 * s, 7.1 * s, z - 1.7 * s, 1.6 * s, col); this.foliage(x - .7 * s, 8.1 * s, z + 2.5 * s, 1.5 * s, col); this.foliage(x, 8 * s, z - .2 * s, 1.9 * s, col);
+  },
+  define() {
+    const M = MAT, CREAM = 0xd9c8a4, CLAY = 0xb8694a, STONE = 0x7f9169, TEAL = 0x2f8f8a, STEEL = 0x8f9ba3, WOOD = 0xb07a48, ICE = 0x9fd9ee, YEL = 0xe9b43a, RUB = 0xd6516b;
+    Collision.cols.length = 0; this.parts.length = 0;
+    this.add({ type: PLANE, y: 0, x: 0, z: 0, mat: M.grass });
+    this.box(0, -.2, 0, 38, .5, 38, M.concrete, 0xb7ab93, { sub: 1.2 });
+    // 外周壁 (低い壁から高い壁まで。すべて登って越えられる)
+    for (const s of [-1, 1]) { this.box(s * 9.5, 4.5, -18.5, 19, 9, 1, M.brick, CLAY, { top: CREAM }); this.box(s * 9.5, 2.5, 18.5, 19, 5, 1, M.brick, CLAY, { top: CREAM }); }
+    for (const x of [-18.5, 18.5]) for (const z of [-9, 9]) this.box(x, 3.5, z, 1, 7, 18, M.brick, CLAY, { top: CREAM });
+    // 案内板
+    this.box(BOARD[0], BOARD[1], BOARD[2], 2.04, 1.08, .1, M.wood, 0x5e4028, { q: qyaw(Q4(), BOARD_YAW), sub: 3 }); for (const s of [-.8, .8]) this.cyl(BOARD[0] + Math.cos(BOARD_YAW) * s, .4, BOARD[2] - Math.sin(BOARD_YAW) * s, .06, .8, M.metal, STEEL);
+    // スポーン前の小さな障害物と段差
+    this.box(-2.5, .3, 6, 1.6, .6, 1.4, M.wood, WOOD); this.box(-4.1, .55, 4.2, 1.5, 1.1, 1.5, M.wood, 0x9c6a3e);
+    this.box(2.8, .2, 6.6, 2.2, .4, .5, M.concrete, YEL); this.box(3.8, .35, 4.9, .5, .7, 2, M.concrete, TEAL); this.cyl(1.2, .3, 3.2, .45, .6, M.concrete, CREAM);
+    // 坂と台A、天井、うんてい
+    const q = new Float64Array([Math.sin(.2072), 0, 0, Math.cos(.2072)]); this.box(-9, 1.0, 5.56, 3, .24, 5.6, M.wood, WOOD, { q });
+    this.box(-9, 1.1, 0, 6, 2.2, 6, M.concrete, CREAM, { top: 0xe6d9ba }); this.box(-9, 5.15, 0, 6.2, .3, 6.2, M.concrete, TEAL);
+    for (const x of [-11.8, -6.2]) { for (const z of [-2.8, 2.8]) this.cyl(x, 3.6, z, .13, 2.8, M.metal, STEEL); this.box(x, 3.95, 0, .14, .14, 5.6, M.metal, STEEL); }
+    for (let i = -2; i <= 2; i++) this.caps([-11.8, 3.95, i], [-6.2, 3.95, i], .05, M.metal, YEL);
+    // 主クライミング壁と、摩擦が小さい氷パネル
+    this.box(0, 2.5, -4, 7, 5, 1.2, M.moss, STONE, { top: 0x93a877 }); this.box(4.4, 2.5, -4, 1.8, 5, 1.2, M.ice, ICE);
+    for (const [x, y] of [[-2.4, 1.3], [-1.1, 2.2], [.5, 1.5], [1.6, 2.9], [-.4, 3.6], [2.6, 3.9], [-2.2, 3.5]]) this.box(x, y, -3.34, .42, .16, .16, M.wood, YEL);
+    // 柱の列
+    for (const [x, z, h, c] of [[7.5, -1, 3.6, STONE], [10.6, -4.4, 4.8, STONE], [7.5, -8.4, 6.2, STONE]]) { this.cyl(x, h / 2, z, .55, h, M.moss, c); this.box(x, h + .15, z, 1.8, .3, 1.8, M.wood, WOOD); }
+    // 内角クライミング (法線の異なる2枚の壁)
+    this.box(-12, 3.5, -13.4, 7, 7, .8, M.moss, STONE); this.box(-15.1, 3.5, -10, .8, 7, 6, M.brick, 0xc27a52); this.box(-12, 7.15, -14.6, 8, .3, 3.2, M.wood, WOOD);
+    // 壁ジャンプ用の狭い煙突
+    this.box(-4.8, 3.3, -12, .5, 6.6, 4, M.brick, TEAL); this.box(-2.6, 3.3, -12, .5, 6.6, 4, M.brick, TEAL);
+    // 高所の橋と塔
+    this.box(.5, 6.9, -15.2, 17.4, .3, 1.7, M.wood, WOOD); for (const x of [-1, 4]) this.cyl(x, 3.4, -15.2, .16, 6.8, M.metal, STEEL);
+    this.box(13, 4.5, -13, 6, 9, 6, M.moss, 0x87906f, { top: CREAM }); this.box(13, 12.1, -13, 5, .25, 5, M.wood, RUB);
+    for (const x of [10.9, 15.1]) for (const z of [-15.1, -10.9]) this.cyl(x, 10.5, z, .13, 3, M.metal, STEEL);
+    this.cyl(13, 9.45, -13, .5, .9, M.concrete, YEL);
+    // ジャンプ用エリア: 反発する床と段違いの足場
+    this.box(10, .2, 6, 3, .34, 3, M.rubber, RUB); this.box(6.4, .2, 9.4, 2, .34, 2, M.rubber, RUB);
+    for (const [x, y, z] of [[14, 2.4, 4.6], [15.2, 4.1, .4], [14.6, 5.9, -4.4]]) { this.box(x, y, z, 2.6, .35, 2.6, M.wood, YEL); this.cyl(x, y / 2, z, .14, y, M.metal, STEEL); }
+    // 木
+    this.tree(13, 13, 1, 0x5f9b46); this.tree(-13, 12.5, .85, 0x6faa4a);
+    for (const [x, z, s, c] of [[-26, -20, 2, 0x4d8443], [-8, -29, 2.4, 0x5a9147], [15, -28, 2.1, 0x4d8443], [30, -8, 2.3, 0x639a4a], [29, 16, 1.8, 0x4d8443], [-29, 7, 2.2, 0x5a9147], [4, 31, 1.9, 0x5a9147], [-20, 28, 2.1, 0x4d8443]]) this.tree(x, z, s, c);
+    Collision.buildGrid();
+    this.fruits = [[-2.5, 1.0, 6], [-9, 2.75, 0], [0, 5.6, -4], [7.5, 4.5, -1], [10.6, 5.7, -4.4], [7.5, 7.1, -8.4], [-14.1, 4.4, -12.4], [-3.7, 5, -12], [14, 3.2, 4.6], [13, 10.6, -13]].map(p => ({ p: vset(V3(), p[0], p[1], p[2]), got: false }));
+  },
+  aoList: [],
+  ao(px, py, pz, nx, ny, nz) {
+    let occ = 0; const n = Collision.query(px, py, pz, 1.7, World.aoList);
+    for (const [d, w] of [[.12, .3], [.4, .34], [1.1, .36]]) { let m = d; for (let i = 0; i < n; i++) { const s = Collision.sdf(World.aoList[i], px + nx * d, py + ny * d, pz + nz * d); if (s < m) m = s; } occ += (1 - clamp(m / d, 0, 1)) * w; }
+    return 1 - occ * .85;
+  },
+  buildMeshes() {
+    // 12m 四方のチャンクに分け、1つの VBO/IBO の描画範囲として持つ
+    const map = new Map(); for (const p of this.parts) { const k = Math.floor((p.x + 60) / 12) + '_' + Math.floor((p.z + 60) / 12); (map.get(k) || map.set(k, []).get(k)).push(p); }
+    const mb = new MeshBuilder(); this.chunks = [];
+    for (const list of map.values()) {
+      const i0 = mb.i.length, v0 = mb.n; for (const p of list) p.build(mb);
+      const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9]; for (let k = v0; k < mb.n; k++) for (let a = 0; a < 3; a++) { const v = mb.v[k * 17 + a]; if (v < mn[a]) mn[a] = v; if (v > mx[a]) mx[a] = v; }
+      this.chunks.push({ start: i0, count: mb.i.length - i0, c: vset(V3(), (mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2), r: Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 2, d: 0 });
+    }
+    // 外の草地。中央は床の下なので粗くてよい
+    const i0 = mb.i.length; const G = 20, S = 160, base = mb.n;
+    for (let j = 0; j <= G; j++) for (let i = 0; i <= G; i++) { const x = (i / G - .5) * S, z = (j / G - .5) * S; mb.vert(x, 0, z, 0, 1, 0, 1, 0, 0, x / 3, z / 3, 0x86a052, MAT.grass); }
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const A = base + j * (G + 1) + i; mb.i.push(A, A + G + 1, A + 1, A + 1, A + G + 1, A + G + 2); }
+    this.chunks.push({ start: i0, count: mb.i.length - i0, c: V3(), r: 115, d: 0, ground: true });
+    this.staticMesh = mb.pack(World.ao);
+    this.parts.length = 0;
+    const P = this.protos, W = 0xffffff, mk = f => { const b = new MeshBuilder(); f(b); return b.pack(null); };
+    P.crate = mk(b => { b.box(.5, .5, .5, 0xe8e0d0, MAT.wood); for (const a of [-1, 1]) for (const c of [-1, 1]) { b.box(.045, .52, .045, W, MAT.wood, { p: [a * .475, 0, c * .475] }); b.box(.52, .045, .045, W, MAT.wood, { p: [0, a * .475, c * .475] }); b.box(.045, .045, .52, W, MAT.wood, { p: [a * .475, c * .475, 0] }); } });
+    P.ball = mk(b => b.ball(0, 0, 0, 1, 1, 1, 20, 12, W, MAT.rubber));
+    P.log = mk(b => { const p = [], r = []; for (const [t, s] of [[-.5, .02], [-.49, .72], [-.44, 1], [0, 1], [.44, 1], [.49, .72], [.5, .02]]) { p.push([0, t, 0]); r.push(.18 * s); } b.tube(p, r, 12, W, MAT.wood, 1); });
+    P.fruit = mk(b => { const p = [], r = []; for (let i = 0; i <= 10; i++) { const a = (i / 10 - .5) * 2.1; p.push([Math.cos(a) * .22 - .17, Math.sin(a) * .22, 0]); r.push(i === 0 ? .008 : i === 10 ? .014 : .05 * Math.pow(Math.sin(Math.PI * clamp(i / 10, .08, .92)), .5)); } b.tube(p, r, 8, W, MAT.rubber, 1, .5); });
+    for (const side of [0, 1]) for (const fist of [0, 1]) P['hand' + side + fist] = mk(b => this.handMesh(b, side ? 1 : -1, fist));
+  },
+  /** 手の標準姿勢: 指先 -Z / 親指側 +Y / 掌は右手で -X */
+  handMesh(b, s, fist) {
+    const FUR = 0x4a3528, SKIN = 0xb98662, L = MAT.leaf, K = MAT.rubber;
+    b.ball(s * .012, 0, .012, .026, .05, .056, 12, 8, FUR, L); b.ball(-s * .009, 0, .004, .018, .042, .047, 10, 7, SKIN, K);
+    b.tube([[s * .01, 0, .045], [s * .012, 0, .085], [s * .014, 0, .135], [s * .014, 0, .15]], [.032, .036, .04, .004], 10, FUR, L);
+    for (let i = 0; i < 4; i++) {
+      const y = .034 - i * .0225, len = [.062, .07, .066, .05][i], r = .0118 - (i === 3 ? .002 : 0), z = -.034; let p;
+      if (fist) p = [[s * .012, y, z + .006], [s * .008, y, z - .022], [-s * .014, y, z - .034], [-s * .038, y, z - .02], [-s * .04, y, z + .006], [-s * .036, y, z + .016]];
+      else p = [[s * .006, y, z], [s * .005, y * 1.08, z - len * .4], [-s * .002, y * 1.16, z - len * .75], [-s * .012, y * 1.2, z - len], [-s * .014, y * 1.2, z - len - .008]];
+      b.tube(p, p.map((_, k) => k === p.length - 1 ? .002 : r * (k === 0 ? 1.1 : 1)), 8, FUR, L);
+      const e = p[p.length - 2]; b.ball(e[0] - s * .003, e[1], e[2], r * .95, r * .95, r * 1.15, 8, 6, SKIN, K);
+    }
+    const t = fist ? [[0, .036, .008], [-s * .02, .05, -.016], [-s * .036, .036, -.036], [-s * .038, .03, -.042]] : [[0, .036, .012], [-s * .008, .064, -.008], [-s * .014, .082, -.032], [-s * .014, .085, -.04]];
+    b.tube(t, [.015, .0135, .012, .002], 8, FUR, L); b.ball(t[2][0], t[2][1], t[2][2], .0118, .0118, .013, 8, 6, SKIN, K);
+  },
+  resetRun(t) { for (const f of this.fruits) f.got = false; this.fruitGot = 0; this.startT = t; this.clearT = 0; },
+  update(t) {
+    const P = Player;
+    for (let i = 0; i < this.fruits.length; i++) {
+      const f = this.fruits[i]; if (f.got) continue;
+      if (vdist(f.p, P.head) < .5 || (Hands[0].active && vdist(f.p, Hands[0].pos) < .28) || (Hands[1].active && vdist(f.p, Hands[1].pos) < .28)) {
+        f.got = true; this.fruitGot++; Renderer.burst(f.p, 22, 1, .8, .2, 2.4); Sound.pickup(this.fruitGot); Hands[0].pulse(.5, 60); Hands[1].pulse(.5, 60);
+        if (this.fruitGot === this.fruits.length) { this.clearT = t - this.startT; UI.toast('全バナナ獲得! ' + this.clearT.toFixed(1) + ' 秒', 8); } else UI.toast('バナナ ' + this.fruitGot + ' / ' + this.fruits.length, 1.6);
+      }
+    }
+    if (P.pos[1] < -8 || Math.hypot(P.head[0], P.head[2]) > 62) { P.respawn(); UI.toast('スポーンに戻りました', 2); }
+  }
+};
+
+/* ============================================================================
+   PERFORMANCE  -  FPS計測と、負荷に応じた品質 (AdaptiveFramePhysics)
+   ========================================================================== */
+const Performance = {
+  fps: 0, frameMs: 0, cpuMs: 0, quality: 2, target: 1 / 72, _n: 0, _acc: 0, _slow: 0, _good: 0,
+  reset(target) { this.target = target; this.quality = 2; this._n = this._acc = this._slow = this._good = 0; this.frameMs = target * 1000; },
+  frame(raw) {
+    this._n++; this._acc += raw; this.frameMs = lerp(this.frameMs, raw * 1000, .08);
+    if (this._acc < .5) return;
+    const avg = this._acc / this._n; this.fps = 1 / Math.max(avg, 1e-4); this._acc = 0; this._n = 0;
+    // 遅い状態が1秒続けば下げ、6秒安定すれば戻す
+    if (avg > this.target * 1.22) { this._slow++; this._good = 0; } else { this._good++; this._slow = 0; }
+    if (this._slow >= 2 && this.quality > 0) { this.quality--; this._slow = 0; XRManager.applyQuality(); }
+    if (this._good >= 12 && this.quality < 2) { this.quality++; this._good = 0; XRManager.applyQuality(); }
+  }
+};
+
+/* ============================================================================
+   SOUND  -  合成音のみ。外部音源なし
+   ========================================================================== */
+const Sound = {
+  ctx: null, noise: null, wind: null, last: 0,
+  start() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      if (!this.ctx) {
+        const c = this.ctx = new AC(), b = this.noise = c.createBuffer(1, c.sampleRate, c.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        const s = c.createBufferSource(), f = c.createBiquadFilter(); this.wind = c.createGain(); this.wind.gain.value = 0; s.buffer = b; s.loop = true; f.type = 'bandpass'; f.frequency.value = 420; f.Q.value = .5; s.connect(f).connect(this.wind).connect(c.destination); s.start();
+      }
+      const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {});
+    } catch (e) { this.ctx = null; }
+  },
+  stop() { if (this.ctx) { this.wind.gain.value = 0; const p = this.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } },
+  thud(m, s) {
+    const c = this.ctx; if (!c || c.state !== 'running' || c.currentTime - this.last < .035) return; this.last = c.currentTime; const t = c.currentTime;
+    const n = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(); n.buffer = this.noise; f.type = 'lowpass';
+    f.frequency.value = m === MAT.metal || m === MAT.ice ? 2600 : m === MAT.rubber ? 420 : m === MAT.wood ? 1100 : 720; g.gain.setValueAtTime(clamp(s * .16, .02, .4), t); g.gain.exponentialRampToValueAtTime(.001, t + .11);
+    n.connect(f).connect(g).connect(c.destination); n.start(t, Math.random() * .8, .13);
+  },
+  pickup(k) { const c = this.ctx; if (!c || c.state !== 'running') return; for (let i = 0; i < 2; i++) { const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + i * .08; o.frequency.value = 440 * Math.pow(2, (k * 2 + i * 7) / 12); o.type = 'triangle'; g.gain.setValueAtTime(.14, t); g.gain.exponentialRampToValueAtTime(.001, t + .28); o.connect(g).connect(c.destination); o.start(t); o.stop(t + .3); } },
+  update(speed) { if (this.ctx) this.wind.gain.value = lerp(this.wind.gain.value, clamp((speed - 3) * .03, 0, .22), .1); }
+};
+
+/* ============================================================================
+   HAND  -  トラッキング履歴・予測補間 (PredictiveHandMotion) と接触状態
+   ========================================================================== */
+const HIST = 16, HF = 11; // 1件 = 位置3 速度3 加速度3 時刻 接触
+const HAND_R = .062;
+class Hand {
+  constructor(side) {
+    this.side = side; this.connected = false; this.tracked = false; this.active = false; this.fresh = true;
+    // リグ座標系 (コントローラー)
+    this.local = V3(); this.localPrev = V3(); this.lv = V3(); this.la = V3(); this.av = V3(); this.offset = V3(); this.meas = V3(); this.mv = V3(); this.native = V3(); this.hasNative = false;
+    this.q = Q4(); this.qPrev = Q4(); this.qRay = Q4(); this.lost = 0; this.confidence = 1; this.predErr = 0;
+    this.grip = 0; this.trigger = 0; this.axes = new Float32Array(4); this.buttons = new Float32Array(8); this.buttonsPrev = new Float32Array(8); this.gripPrev = 0; this.trigPrev = 0; this.gripT = 9; this.gamepad = null;
+    this.hist = new Float64Array(HIST * HF); this.hi = 0; this.hn = 0;
+    // ワールド座標系 (物理の手)
+    this.pos = V3(); this.posPrev = V3(); this.wv = V3(); this.wq = Q4(); this.wray = Q4();
+    this.rO = V3(); this.rN = V3(); this.tO = V3(); this.vloc = V3();
+    this.contact = false; this.anchor = V3(); this.n = vset(V3(), 0, 1, 0); this.n2 = V3(); this.has2 = false; this.col = null; this.mat = MAT.concrete;
+    this.point = V3(); this.depth = 0; this.sep = 0; this.relSpeed = 0; this.impact = 0; this.duration = 0; this.mu = 0; this.strength = 0; this.slip = 0; this.pushT = 9; this.freeT = 9;
+    this.jn = 0; this.jn2 = 0; this.jt = V3(); this.reaction = V3(); this.assist = false; this.held = null;
+  }
+  /** トラッキングを失った・接続が切れたときの完全初期化 */
+  drop() { if (this.held) GrabSystem.release(this, false); this.connected = this.tracked = this.active = this.contact = false; this.fresh = true; this.grip = this.trigger = 0; this.gripPrev = this.trigPrev = 0; this.gamepad = null; this.buttons.fill(0); this.buttonsPrev.fill(0); this.axes.fill(0); this.hn = 0; vset(this.offset, 0, 0, 0); vset(this.lv, 0, 0, 0); }
+  /** 実測値を取り込む。meas=null は追跡ロスト。prediction + measured + velocity で連続に補正する */
+  feed(meas, q, qRay, dt, t) {
+    vcopy(this.localPrev, this.local); qcopy(this.qPrev, this.q);
+    if (meas && vfinite(meas)) {
+      if (this.fresh || this.lost > .6) { vcopy(this.local, meas); vcopy(this.localPrev, meas); vcopy(this.meas, meas); vset(this.mv, 0, 0, 0); qcopy(this.q, q); qcopy(this.qPrev, q); qcopy(this.qRay, qRay); vset(this.offset, 0, 0, 0); vset(this.lv, 0, 0, 0); vset(this.la, 0, 0, 0); this.reseat = true; this.fresh = false; this.hn = 0; }
+      else {
+        vmad(_a, this.meas, this.mv, dt); this.predErr = vdist(meas, _a);   // 実測の前回値と速度から予測した位置とのズレ
+        if (this.lost > 0 || APP.mode === 'vr' && this.predErr > .11 + vlen(this.mv) * dt * .7) { // 飛び・ロスト復帰: 見た目の連続性を保つ補正量として持つ
+          vmad(_a, this.local, this.lv, this.lost > 0 ? 0 : dt); vsub(this.offset, _a, meas); vclamp(this.offset, .8); if (this.lost > 0) vset(this.mv, 0, 0, 0);
+        } else { vsub(this.mv, meas, this.meas); vscale(this.mv, this.mv, 1 / Math.max(dt, 1e-3)); vclamp(this.mv, 16); vscale(this.offset, this.offset, Math.exp(-dt / .05)); } // 約50msで実測へ復帰
+        vcopy(this.meas, meas); vadd(_b, meas, this.offset);
+        vcopy(this.local, _b); qcopy(this.q, q); qnorm(this.q); qcopy(this.qRay, qRay); qnorm(this.qRay);
+      }
+      this.lost = 0; this.tracked = this.active = true;
+    } else {
+      this.lost += dt; this.tracked = false;
+      if (this.lost < .1 && !this.fresh) { vscale(this.lv, this.lv, Math.exp(-dt / .07)); vmad(this.local, this.local, this.lv, dt); } // 短時間だけ予測で補間
+      else { this.active = false; this.contact = false; vset(this.lv, 0, 0, 0); if (this.held) GrabSystem.release(this, false); }
+    }
+    this.confidence = this.tracked ? 1 - clamp((vlen(this.offset) - .01) / .09, 0, 1) : this.active ? .5 : 0;
+    if (dt > 1e-5) { vsub(_a, this.local, this.localPrev); vscale(_a, _a, 1 / dt); vclamp(_a, 16); vsub(this.la, _a, this.lv); vscale(this.la, this.la, 1 / dt); vclamp(this.la, 400); vcopy(this.lv, _a); angVel(this.av, this.qPrev, this.q, dt); }
+    const H = this.hist, o = this.hi * HF; for (let i = 0; i < 3; i++) { H[o + i] = this.local[i]; H[o + 3 + i] = this.lv[i]; H[o + 6 + i] = this.la[i]; } H[o + 9] = t; H[o + 10] = this.contact ? 1 : 0; this.hi = (this.hi + 1) % HIST; if (this.hn < HIST) this.hn++;
+  }
+  setButtons(grip, trigger, dt) { this.gripPrev = this.grip; this.trigPrev = this.trigger; this.grip = fin(grip); this.trigger = fin(trigger); this.gripT = this.grip > .55 && this.gripPrev <= .55 ? 0 : this.gripT + dt; }
+  /** 直近 win 秒の速度を新しいものほど重く平均する */
+  avgVel(out, now, win) {
+    let w = 0; vset(out, 0, 0, 0); for (let k = 1; k <= this.hn; k++) { const o = ((this.hi - k + HIST) % HIST) * HF, age = now - this.hist[o + 9]; if (age > win) break; const g = 1 - age / win * .7; w += g; out[0] += this.hist[o + 3] * g; out[1] += this.hist[o + 4] * g; out[2] += this.hist[o + 5] * g; }
+    if (w > 0) vscale(out, out, 1 / w); return out;
+  }
+  pulse(i, ms) { try { const g = this.gamepad, a = g && g.hapticActuators && g.hapticActuators[0]; if (a && a.pulse) { const p = a.pulse(clamp(i, 0, 1), ms); if (p && p.catch) p.catch(() => {}); } } catch (e) { /* 振動非対応でも続行 */ } }
+}
+const _a = V3(), _b = V3(), _c = V3(), _d = V3(), _e = V3(), _f = V3();
+const Hands = [new Hand(0), new Hand(1)];
+
+/* ============================================================================
+   PLAYER  -  頭 + 胴の球3個。脚は持たない
+   ========================================================================== */
+const MAXV = 13, GRAV = 9.81;
+const BODY = [[0, .16], [-.27, .19], [-.52, .19]]; // 頭からの高さ, 半径
+const Player = {
+  rig: V3(), yaw: 0, vel: V3(), headL: V3(), headLP: V3(), headQ: Q4(), head: V3(), pos: V3(), fresh: true, list: [], n: 0,
+  grounded: false, groundMat: null, climbing: false, climbT: 9, wallJumpT: 9, jumpCool: 0, bounceCool: 0, speed: 0, peak: 0, safe: V3(), safeT: 0, contacts: 0, streak: 0,
+  vh: new Float64Array(24 * 4), vi: 0,
+  toWorld(o, l) { const c = Math.cos(this.yaw), s = Math.sin(this.yaw), x = l[0], z = l[2]; o[0] = this.rig[0] + c * x + s * z; o[1] = this.rig[1] + l[1]; o[2] = this.rig[2] - s * x + c * z; return o; },
+  rotate(o, l) { const c = Math.cos(this.yaw), s = Math.sin(this.yaw), x = l[0], z = l[2]; o[0] = c * x + s * z; o[1] = l[1]; o[2] = -s * x + c * z; return o; },
+  /** 頭のワールド位置が p になるようにリグを置く */
+  placeHead(p) { vset(this.rig, 0, 0, 0); this.toWorld(_a, this.headL); vsub(this.rig, p, _a); vcopy(this.head, p); vcopy(this.headLP, this.headL); vset(this.vel, 0, 0, 0); for (const h of Hands) { h.contact = false; h.reseat = true; } this.vh.fill(0); },
+  respawn() { this.placeHead(World.spawn); vcopy(this.safe, World.spawn); this.climbing = this.grounded = false; this.climbT = 9; },
+  /** 頭を中心に向きだけを変える (位置は動かさない) */
+  turn(a) { this.toWorld(_a, this.headL); this.yaw += a; this.toWorld(_b, this.headL); this.rig[0] += _a[0] - _b[0]; this.rig[2] += _a[2] - _b[2]; for (const h of Hands) { h.contact = false; h.reseat = true; } },
+  /** 胴体をコライダーの外へ押し出し、面へ向かう速度だけを消す */
+  collide(h) {
+    this.grounded = false;
+    for (let k = 0; k < BODY.length; k++) for (let it = 0; it < 3; it++) {
+      const y = this.head[1] + BODY[k][0], r = BODY[k][1], d = Collision.nearest(this.list, this.n, this.head[0], y, this.head[2]) - r;
+      if (d >= 0) break; const nx = Collision.nx, ny = Collision.ny, nz = Collision.nz, m = Collision.hit.mat;
+      this.rig[0] -= nx * d; this.rig[1] -= ny * d; this.rig[2] -= nz * d; this.head[0] -= nx * d; this.head[1] -= ny * d; this.head[2] -= nz * d;
+      const V = this.vel, vn = V[0] * nx + V[1] * ny + V[2] * nz;
+      if (vn < 0) {
+        let e = 0; if (m === MAT.rubber && vn < -1.2 && this.bounceCool <= 0) { e = m.rest; this.bounceCool = .1; Sound.thud(m, 3); Renderer.burst(this.head, 8, .9, .5, .55, 1.6, y - r - this.head[1]); if (ny > .7 && -vn * e < 6.2) e = 6.2 / -vn; }
+        const j = -(1 + e) * vn; V[0] += nx * j; V[1] += ny * j; V[2] += nz * j;
+      }
+      if (ny > .6) { this.grounded = true; this.groundMat = m; }
+    }
+    if (this.grounded) { // 胴の接地摩擦。手が床を押している間は弱い
+      const V = this.vel, s = Math.hypot(V[0], V[2]); if (s > 1e-4) { const hand = Hands[0].contact || Hands[1].contact, k = Math.max(0, s - this.groundMat.mu * (hand ? 1.2 : 5.5) * h) / s; V[0] *= k; V[2] *= k; }
+    }
+  }
+};
+
+/* ============================================================================
+   CLIMBING  -  素材・接触時間・押す強さ・角から、手が支えられる力を決める
+   ========================================================================== */
+const RELEASE_MARGIN = .058;
+const Climbing = {
+  tMax: new Float64Array(2), nMax: new Float64Array(2), aMax: new Float64Array(2), corner: false,
+  isWall: n => n[1] < .55 && n[1] > -.6,
+  limits(H, i, h) {
+    const press = Math.max(0, -(vdot(Player.vel, H.n) + vdot(H.vloc, H.n))), pen = Math.max(0, -H.sep);
+    H.relSpeed = press; H.depth = pen; const wall = this.isWall(H.n); // 弱い接触 0 〜 強い接触 1。壁では腕のしなりで軽い接触を吸収する
+    H.strength = wall ? clamp((press - .7) / 1.7, 0, 1) + clamp((pen - .05) / .1, 0, .5) : clamp(press / 2.4 + pen / .07, 0, 1); if (H.strength > 1) H.strength = 1;
+    const leave = vdot(H.vloc, H.n), load = (1 - clamp(H.sep / RELEASE_MARGIN, 0, 1)) * (1 - clamp((leave - .25) / .6, 0, 1)), settle = wall && Hands[1 - i].contact && Hands[1 - i].duration > H.duration ? clamp(.1 + H.duration * 12, .1, 1) : clamp(.55 + H.duration * 9, .55, 1);   // 面から離れるほど、触れた直後ほど弱い
+    const other = Hands[1 - i], brace = other.contact && other.active && vdot(other.n, H.n) < .5 ? 1.45 : H.has2 ? 1.25 : 1; // 角・煙突で突っ張る
+    this.corner = this.corner || (brace > 1.3 && this.isWall(H.n) && this.isWall(other.n));
+    H.mu = H.mat.mu; const conf = H.confidence;
+    this.nMax[i] = ((wall ? 14 : 90) + 720 * H.strength) * h * conf;
+    this.tMax[i] = H.mu * load * settle * brace * (110 + 90 * H.strength) * (H.grip > .5 ? 1.35 : 1) * h * conf;
+    if (-vdot(H.vloc, H.n) > 1.0) H.pushT = 0;                                                          // 強く押している間は吸着を切る = 離陸を邪魔しない
+    const ceiling = H.n[1] <= -.6; this.aMax[i] = H.pushT < .28 || H.n[1] > .7 || (ceiling && H.grip < .5) ? 0 : H.mat.adh * 26 * load * h * conf;
+  },
+  /** 壁から離れる瞬間、押した勢いが十分あれば外向きと上向きの運動量を足す */
+  wallJump(H) {
+    const P = Player; if (P.jumpCool > 0 || !this.isWall(H.n) || P.grounded) return; const out = vdot(P.vel, H.n); if (out < 1.7) return;
+    const b = clamp((out - 1.2) * .4, 0, 1.7) * clamp(H.mat.mu, .3, 1.2); vmad(P.vel, P.vel, H.n, b); P.vel[1] += b * .75; P.jumpCool = .3; P.wallJumpT = 0; Renderer.burst(H.anchor, 14, .95, .85, .6, 2.6); H.pulse(.8, 70); Sound.thud(H.mat, 2.5);
+  },
+  update(dt) {
+    const P = Player; let c = false; for (const H of Hands) if (H.contact && H.n[1] < .55) c = true;
+    P.climbT = c ? 0 : P.climbT + dt; P.climbing = !P.grounded && P.climbT < .18; P.wallJumpT += dt; P.jumpCool -= dt; P.bounceCool -= dt; if (!c) this.corner = false;
+  }
+};
+
+/* ============================================================================
+   MOVEMENT  -  Hand → Contact → Reaction → Body → Momentum
+   手を「面に止まろうとする点」とみなし、相対速度を消す撃力を摩擦円錐の中で解いて身体へ返す
+   ========================================================================== */
+const Movement = {
+  begin(H, vRel) {
+    const n = Collision; H.contact = true; H.col = n.hit; H.mat = n.hit.mat; vset(H.n, n.nx, n.ny, n.nz); H.has2 = false; H.duration = 0; H.pushT = 9; H.jn = 0;
+    const d = n.nearest(Player.list, Player.n, H.pos[0], H.pos[1], H.pos[2]) - HAND_R; vmad(H.anchor, H.pos, H.n, -d); vcopy(H.pos, H.anchor);
+    H.impact = Math.max(0, -vdot(vRel, H.n)); vmad(H.point, H.anchor, H.n, -HAND_R);
+    if (H.mat.rest > .15 && H.impact > 1.5) vmad(Player.vel, Player.vel, H.n, Math.min(H.mat.rest * H.impact * .8, 5));
+    if (H.impact > .35 && H.freeT > .06) { const s = clamp(H.impact / 5, .08, 1); H.pulse(s, 20 + s * 45); Sound.thud(H.mat, H.impact); Renderer.dust(H.point, H.n, 2 + Math.round(s * 9), s, H.mat); Physics.shock = Math.max(Physics.shock, H.impact > 3 ? .12 : 0); }
+    H.freeT = 0;
+  },
+  /** 接触終了。腕が止まる直前の身体速度を短い履歴から拾い、勢いとして残す */
+  release(H, launch) {
+    if (!H.contact) return; H.contact = false; H.freeT = 0; const other = Hands[1 - H.side], P = Player; if (!launch || (other.contact && other.active)) return;
+    let max = 0, now = APP.time; const R = P.vh; for (let i = 0; i < 24; i++) if (now - R[i * 4] < .1) max = Math.max(max, Math.hypot(R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3]));
+    if (max > .9 && max > vlen(P.vel)) { let w = 0; vset(_a, 0, 0, 0); for (let i = 0; i < 24; i++) { const o = i * 4; if (now - R[o] < .1 && Math.hypot(R[o + 1], R[o + 2], R[o + 3]) > max * .78) { _a[0] += R[o + 1]; _a[1] += R[o + 2]; _a[2] += R[o + 3]; w++; } } if (w) { vscale(P.vel, _a, 1.04 / w); vclamp(P.vel, MAXV * .85); } }
+    Climbing.wallJump(H);
+  },
+  /** 接触面を再評価。角では2枚目の法線も拾う */
+  refresh(H) {
+    const P = Player, A = H.anchor, d = Collision.nearest(P.list, P.n, A[0], A[1], A[2]) - HAND_R;
+    if (!H.active || H.confidence < .15) { this.release(H, false); H.reseat = true; return; }
+    if (d > .05 || !Collision.hit) { this.release(H, true); return; }
+    vset(H.n, Collision.nx, Collision.ny, Collision.nz); H.col = Collision.hit; H.mat = H.col.mat; vmad(A, A, H.n, -d); H.has2 = false;
+    for (let i = 0; i < P.n; i++) { const c = P.list[i]; if (c === H.col) continue; const e = Collision.sdf(c, A[0], A[1], A[2]) - HAND_R; if (e < .012 && Collision.nx * H.n[0] + Collision.ny * H.n[1] + Collision.nz * H.n[2] < .85) { vset(H.n2, Collision.nx, Collision.ny, Collision.nz); if (e < 0) vmad(A, A, H.n2, -e); H.has2 = true; break; } }
+    vsub(_a, H.tO, A); H.sep = vdot(_a, H.n);
+    if (H.sep > RELEASE_MARGIN || (H.sep > .004 && vdot(H.vloc, H.n) > .85)) { /* 手を引き離す動きは即座に解放 */ this.release(H, true); return; }
+    if (vlen(_a) > .5) { this.release(H, false); H.reseat = true; }
+  },
+  /** 手の位置を頭から目標へ掃引して置き直す。壁の向こう側へ抜けない */
+  reseat(H, target) { H.reseat = false; H.contact = false; vcopy(H.pos, Player.head); const P = Player; if (Collision.sweep(H.pos, target, HAND_R, .002, P.list, P.n)) Collision.depenetrate(H.pos, HAND_R, P.list, P.n); vcopy(H.posPrev, H.pos); },
+  step(h, a0, a1) {
+    const P = Player, V = P.vel; let nc = 0;
+    // 交互登りで手を持ち替える一瞬だけ重力を弱め、つなぎを自然にする
+    const grace = P.climbT > 0 && P.climbT < .2 && V[1] < 1.6 && P.wallJumpT > .4 ? .6 : 1; V[1] -= GRAV * grace * h;
+    for (let i = 0; i < 2; i++) {
+      const H = Hands[i]; if (!H.active) { H.contact = false; continue; }
+      for (let k = 0; k < 3; k++) { _a[k] = lerp(H.localPrev[k], H.local[k], a0); _b[k] = lerp(H.localPrev[k], H.local[k], a1); }
+      P.rotate(H.rO, _a); P.rotate(H.rN, _b); vsub(H.vloc, H.rN, H.rO); vscale(H.vloc, H.vloc, 1 / h); vclamp(H.vloc, 16);
+      if (H.contact) { vadd(H.tO, P.rig, H.rO); this.refresh(H); }
+      if (H.contact) { nc++; H.duration += h; H.pushT += h; H.jn = H.jn2 = 0; vset(H.jt, 0, 0, 0); } else H.freeT += h;
+    }
+    for (let i = 0; i < 2; i++) if (Hands[i].contact) Climbing.limits(Hands[i], i, h);
+    // Reaction: 両手の撃力を反復で同時に解く
+    if (nc) {
+      const relax = nc > 1 ? .6 : 1, iters = nc > 1 ? 8 : 3;
+      for (let k = 0; k < iters; k++) for (let i = 0; i < 2; i++) {
+        const H = Hands[i]; if (!H.contact) continue; const n = H.n;
+        let un = vdot(V, n) + vdot(H.vloc, n); const gap = -Math.max(0, H.sep) / h; let dj = un < gap ? gap - un : un > 0 && un < 1.3 && Climbing.aMax[i] > 0 ? -un : 0;
+        let nj = clamp(H.jn + dj * relax, -Climbing.aMax[i], Climbing.nMax[i]); vmad(V, V, n, nj - H.jn); H.jn = nj;
+        if (H.has2) { un = vdot(V, H.n2) + vdot(H.vloc, H.n2); nj = clamp(H.jn2 + (un < 0 ? -un * relax : 0), 0, Climbing.nMax[i]); vmad(V, V, H.n2, nj - H.jn2); H.jn2 = nj; }
+        // 接線方向: 滑り速度を 0 にする摩擦撃力。上限を超えた分は滑る
+        vadd(_a, V, H.vloc); un = vdot(_a, n); vmad(_a, _a, n, -un); vcopy(_b, H.jt); vmad(_c, H.jt, _a, -relax); const lim = Climbing.tMax[i] + H.mu * Math.max(0, H.jn) * .8; vclamp(_c, lim); vsub(_d, _c, _b); vadd(V, V, _d); vcopy(H.jt, _c);
+      }
+    }
+    V[0] *= 1 - .1 * h; V[2] *= 1 - .1 * h; vclamp(V, MAXV);
+    // Body: 速度で移動し、残った位置ズレは速度へ混ぜずに少しずつ戻す
+    vset(_e, 0, 0, 0);
+    for (let i = 0; i < 2; i++) {
+      const H = Hands[i]; if (!H.contact) continue;
+      vadd(_a, V, H.vloc); const un = vdot(_a, H.n); vmad(_a, _a, H.n, -un); H.slip = vlen(_a);
+      const sat = vlen(H.jt) >= Climbing.tMax[i] + H.mu * Math.max(0, H.jn) * .8 - 1e-6;
+      if (H.slip > 1e-3) { vmad(H.anchor, H.anchor, _a, h * (sat ? 1 : .5)); }
+      vsub(_b, H.anchor, H.tO); const cn = vdot(_b, H.n); vmad(_c, _b, H.n, -cn); if (sat) { vmad(H.anchor, H.anchor, _c, -.25); vset(_c, 0, 0, 0); }
+      vmad(_c, _c, H.n, cn > 0 ? cn : 0); vmad(_e, _e, _c, H.confidence / nc);
+      vscale(H.reaction, H.jt, 1); vmad(H.reaction, H.reaction, H.n, H.jn);
+    }
+    vscale(_e, _e, 1 - Math.exp(-h * 26)); vclamp(_e, 2.2 * h + .004); vmad(P.rig, P.rig, V, h); vadd(P.rig, P.rig, _e);
+    for (let k = 0; k < 3; k++) _a[k] = lerp(P.headLP[k], P.headL[k], a1); P.toWorld(P.head, _a);
+    P.collide(h);
+    // 自由な手を掃引し、新しい接触を見つける
+    for (let i = 0; i < 2; i++) {
+      const H = Hands[i]; if (!H.active) continue; vadd(_f, P.rig, H.rN);
+      if (H.reseat) this.reseat(H, _f);
+      if (H.contact) { vcopy(H.pos, H.anchor); vmad(H.point, H.anchor, H.n, -HAND_R); continue; }
+      if (vdist(H.pos, _f) > 1.6) { this.reseat(H, _f); continue; }
+      if (Collision.sweep(H.pos, _f, HAND_R, H.assist ? .01 : .002, P.list, P.n)) { vadd(_a, V, H.vloc); this.begin(H, _a); }
+    }
+    // Momentum: 接触中の身体速度を記録
+    if (nc) { const o = P.vi * 4; P.vh[o] = APP.time + (a1 - 1) * APP.dt; P.vh[o + 1] = V[0]; P.vh[o + 2] = V[1]; P.vh[o + 3] = V[2]; P.vi = (P.vi + 1) % 24; }
+  },
+  frame(dt) {
+    const P = Player; P.toWorld(P.head, P.headLP);
+    const reach = 1.9 + vlen(P.vel) * dt; P.n = Collision.query(P.head[0], P.head[1] - .2, P.head[2], reach, P.list);
+    // PredictiveCollision: 25ms先に面があれば接触幅と計算回数を上げて取りこぼしを防ぐ
+    let near = false;
+    for (const H of Hands) { H.assist = false; vcopy(H.posPrev, H.pos); if (!H.active || H.contact) continue; P.rotate(_a, H.lv); vadd(_a, _a, P.vel); vmad(_b, H.pos, _a, .025); if (Collision.nearest(P.list, P.n, _b[0], _b[1], _b[2]) < HAND_R + .01 && H.freeT > .05) { H.assist = near = true; } }
+    const n = Physics.budget(dt, near), h = dt / n; for (let i = 0; i < n; i++) this.step(h, i / n, (i + 1) / n);
+    P.contacts = 0; for (const H of Hands) { qyaw(_qy, P.yaw); qmul(H.wq, _qy, H.q); qmul(H.wray, _qy, H.qRay); vsub(H.wv, H.pos, H.posPrev); vscale(H.wv, H.wv, 1 / dt); vclamp(H.wv, 20); if (H.contact) { P.contacts++; if (H.slip > .5) Renderer.dust(H.point, H.n, 1, .25, H.mat); } else H.slip = 0; }
+    Climbing.update(dt);
+    // 数値破綻の最終防衛線: 最後の安全地点へ戻す
+    if (!vfinite(P.rig) || !vfinite(P.vel) || !vfinite(P.head)) { P.yaw = fin(P.yaw); P.placeHead(P.safe); }
+    else if (P.grounded && (P.safeT += dt) > 1) { P.safeT = 0; vcopy(P.safe, P.head); }
+    P.speed = vlen(P.vel); P.pos[0] = P.head[0]; P.pos[1] = P.head[1] - .3; P.pos[2] = P.head[2];
+    if (P.speed > 5.5 && (P.streak += dt * P.speed) > (Performance.quality ? .35 : .9)) { P.streak = 0; Renderer.streak(P); }
+  }
+};
+const _qy = Q4();
+
+/* ============================================================================
+   PHYSICS  -  動く物体。PhysicsLOD と DynamicPhysicsBudget で計算量を変える
+   ========================================================================== */
+class Obj {
+  constructor(id, kind, x, y, z, size, mass, color, rest, mu) {
+    this.id = id; this.kind = kind; this.home = vset(V3(), x, y, z); this.pos = V3(); this.vel = V3(); this.q = Q4(); this.w = V3(); this.size = size; this.mass = mass; this.im = 1 / mass; this.rest = rest; this.mu = mu;
+    this.color = [(color >> 16 & 255) / 255, (color >> 8 & 255) / 255, (color & 255) / 255];
+    this.br = kind === 'crate' ? size * .866 : kind === 'ball' ? size : .45; const rg = kind === 'log' ? .16 : this.br; this.ii = 1 / (mass * .42 * rg * rg);
+    this.probes = []; this.pr = 0; const s = size / 2;
+    if (kind === 'crate') { this.pr = .02; const k = s - .02; for (const a of [-k, k]) for (const b of [-k, k]) for (const c of [-k, k]) this.probes.push([a, b, c]); this.probes.push([0, 0, 0]); }
+    else if (kind === 'ball') { this.pr = size; this.probes.push([0, 0, 0]); } else { this.pr = .17; for (const t of [-.32, 0, .32]) this.probes.push([0, t, 0]); }
+    this.col = kind === 'crate' ? { type: BOX, x, y, z, hx: s, hy: s, hz: s, R: mat() } : kind === 'ball' ? { type: SPHERE, x, y, z, r: size } : { type: CAPS, x, y, z, dx: 0, dy: .64, dz: 0, dd: .64 * .64, r: .17 };
+    this.sleep = false; this.still = 0; this.acc = 0; this.lod = 0; this.holder = null; this.touch = 0; this.glow = 0; this.reset();
+  }
+  reset() { vcopy(this.pos, this.home); vset(this.vel, 0, 0, 0); vset(this.w, 0, 0, 0); if (this.kind === 'log') { this.q[0] = Math.SQRT1_2; this.q[1] = this.q[2] = 0; this.q[3] = Math.SQRT1_2; } else { this.q[0] = this.q[1] = this.q[2] = 0; this.q[3] = 1; } this.sleep = false; this.still = 0; this.sync(); }
+  sync() {
+    const c = this.col, p = this.pos;
+    if (this.kind === 'crate') { mfromRT(c.R, this.q, p); c.x = p[0]; c.y = p[1]; c.z = p[2]; } else if (this.kind === 'ball') { c.x = p[0]; c.y = p[1]; c.z = p[2]; }
+    else { vset(_o1, 0, .64, 0); qrot(_o1, this.q, _o1); c.dx = _o1[0]; c.dy = _o1[1]; c.dz = _o1[2]; c.x = p[0] - _o1[0] / 2; c.y = p[1] - _o1[1] / 2; c.z = p[2] - _o1[2] / 2; }
+  }
+  wake() { this.sleep = false; this.still = 0; }
+}
+const _o1 = V3(), _o2 = V3(), _o3 = V3(), _o4 = V3(), _o5 = V3(), _o6 = V3(), _oq = Q4(), _oq2 = Q4();
+const Physics = {
+  objs: [], list: [], steps: 1, active: 0, shock: 0, tick: 0, lodN: new Int32Array(3),
+  define() {
+    const W = 0xc08a55, L = [['crate', -1.6, .232, 9.5, .36, 3, W], ['crate', -1.6, .594, 9.5, .36, 3, 0xd19a5c], ['crate', 3.2, .32, 8.6, .46, 6, W], ['ball', 1.4, .3, 9.6, .16, 1.2, 0xffc933], ['ball', 1.9, .3, 9.1, .16, 1.2, 0xd6516b], ['ball', .9, .3, 8.8, .11, .6, 0x2f8f8a], ['log', -3.4, .3, 8.6, 1, 4, 0xa8703f], ['crate', 6, .5, 4, .8, 42, 0x8d6a48],
+      ['ball', -9.6, 2.5, .6, .2, 1.6, 0xd6516b], ['crate', -7.6, 2.402, -1.6, .4, 4, W], ['crate', -7.6, 2.804, -1.6, .4, 4, 0xd19a5c], ['log', 2, .3, -9, 1, 4, 0xa8703f], ['ball', 1, .4, -11, .28, 2.4, 0x2f8f8a], ['crate', 6, .4, -12, .5, 7, W], ['ball', 12, 9.4, -11, .18, 1.2, 0xffc933], ['ball', -12, 7.7, -14.6, .18, 1.2, 0xffc933], ['crate', 13, .4, -7, .42, 5, W], ['log', 7, .3, 1.5, 1, 4, 0xa8703f]];
+    this.objs = L.map((o, i) => new Obj(i, o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[0] === 'ball' ? .72 : .12, o[0] === 'ball' ? .55 : .6));
+  },
+  reset() { for (const h of Hands) h.held = null; for (const o of this.objs) { o.holder = null; o.reset(); } },
+  /** DynamicPhysicsBudget: 静止 1 / 接触・移動 2 / 高速・衝突直後 3〜5 サブステップ */
+  budget(dt, near) {
+    const s = vlen(Player.vel), hs = Math.max(vlen(Hands[0].lv), vlen(Hands[1].lv)); this.shock = Math.max(0, this.shock - dt);
+    let n = 1; if (Player.contacts || near || s > 2 || hs > 2) n = 2; if (s > 5 || hs > 4.5) n = 3; if (this.shock > 0 || s > 9) n = 4;
+    n = Math.max(n, Math.ceil(dt / .0125)); this.steps = clamp(n, 1, 5); return this.steps;
+  },
+  impulse(o, r, j) { vmad(o.vel, o.vel, j, o.im); vcross(_o6, r, j); vmad(o.w, o.w, _o6, o.ii); },
+  /** 1点の接触を解く。n は物体を押し出す向き、vs は相手表面の速度 */
+  resolve(o, r, nx, ny, nz, e, mu, vs) {
+    vcross(_o3, o.w, r); vadd(_o3, _o3, o.vel); if (vs) vsub(_o3, _o3, vs); const vn = _o3[0] * nx + _o3[1] * ny + _o3[2] * nz; if (vn >= 0) return 0;
+    vset(_o4, nx, ny, nz); vcross(_o5, r, _o4); const jn = -(1 + (vn < -.7 ? e : 0)) * vn / (o.im + o.ii * vdot(_o5, _o5));
+    vmad(_o3, _o3, _o4, -vn); const vt = vlen(_o3); vscale(_o5, _o4, jn); if (vt > 1e-5) vmad(_o5, _o5, _o3, -Math.min(mu * jn, vt / (o.im + o.ii * vdot(r, r))) / vt); this.impulse(o, r, _o5); return -vn;
+  },
+  step(o, h, coarse) {
+    if (o.holder) GrabSystem.drive(o, h); else { o.vel[1] -= GRAV * h; const k = 1 - .25 * h; vscale(o.vel, o.vel, k); vscale(o.w, o.w, 1 - .9 * h); }
+    vclamp(o.vel, 20); vclamp(o.w, 25);
+    const n = Collision.query(o.pos[0], o.pos[1], o.pos[2], o.br + vlen(o.vel) * h + .08, this.list), move = vlen(o.vel) * h;
+    vmad(_o1, o.pos, o.vel, h);
+    if (move > .06) { const r = Math.min(o.br, o.kind === 'crate' ? o.size * .45 : o.pr); Collision.sweep(o.pos, _o1, r, .001, this.list, n); } else vcopy(o.pos, _o1); // 速い物体は掃引で貫通防止
+    if (!coarse) qintegrate(o.q, o.w, h);
+    let hit = 0; o.touch = 0;
+    const P = o.probes; for (let k = 0; k < P.length; k++) {
+      const l = P[k]; let pr = o.pr; if (coarse) { if (k) break; vset(_o2, 0, 0, 0); pr = o.kind === 'crate' ? o.size * .5 : o.pr; } else { vset(_o2, l[0], l[1], l[2]); qrot(_o2, o.q, _o2); if (o.kind === 'crate' && k === 8) pr = o.size * .48; }
+      const d = Collision.nearest(this.list, n, o.pos[0] + _o2[0], o.pos[1] + _o2[1], o.pos[2] + _o2[2]) - pr; if (d >= .002) continue;
+      const nx = Collision.nx, ny = Collision.ny, nz = Collision.nz, m = Collision.hit.mat; _o2[0] -= nx * pr; _o2[1] -= ny * pr; _o2[2] -= nz * pr;
+      hit = Math.max(hit, this.resolve(o, _o2, nx, ny, nz, Math.max(o.rest, m === MAT.rubber ? .85 : 0), o.mu * Math.min(m.mu * 1.2, 1.3), null)); const c = Math.max(0, -d - .002) * .7; o.pos[0] += nx * c; o.pos[1] += ny * c; o.pos[2] += nz * c; o.touch = 1;
+    }
+    if (hit > 1.6 && o.lod === 0) { Sound.thud(o.kind === 'ball' ? MAT.rubber : MAT.wood, hit * .5); if (o.holder) o.holder.pulse(.3, 25); }
+    if (!vfinite(o.pos) || !vfinite(o.vel) || !vfinite(o.w) || o.pos[1] < -6 || Math.abs(o.pos[0]) > 75 || Math.abs(o.pos[2]) > 75) { if (o.holder) GrabSystem.release(o.holder, false); o.reset(); }
+    if (o.touch && !o.holder && vlen(o.vel) < .12 && vlen(o.w) < .45) { o.still += h; if (o.still > .5) { o.sleep = true; vset(o.vel, 0, 0, 0); vset(o.w, 0, 0, 0); } } else o.still = 0;
+    o.sync();
+  },
+  /** 物体どうし: A のプローブを B の距離関数へ当てる */
+  pair(a, b) {
+    for (let k = 0; k < a.probes.length; k++) {
+      const l = a.probes[k]; vset(_o2, l[0], l[1], l[2]); qrot(_o2, a.q, _o2); const d = Collision.sdf(b.col, a.pos[0] + _o2[0], a.pos[1] + _o2[1], a.pos[2] + _o2[2]) - a.pr; if (d >= 0) continue;
+      const nx = Collision.nx, ny = Collision.ny, nz = Collision.nz, ax = a.pos[0] + _o2[0] - nx * a.pr, ay = a.pos[1] + _o2[1] - ny * a.pr, az = a.pos[2] + _o2[2] - nz * a.pr;
+      const ma = a.holder ? 0 : a.im, mb = b.holder ? 0 : b.im, sum = ma + mb; if (sum <= 0) continue; const c = Math.min(-d, .05) * .5;
+      vset(_o1, ax - a.pos[0], ay - a.pos[1], az - a.pos[2]); vset(_o3, ax - b.pos[0], ay - b.pos[1], az - b.pos[2]);
+      vcross(_o4, a.w, _o1); vadd(_o4, _o4, a.vel); vcross(_o5, b.w, _o3); vsub(_o4, _o4, _o5); vsub(_o4, _o4, b.vel); const vn = _o4[0] * nx + _o4[1] * ny + _o4[2] * nz;
+      if (vn < 0) {
+        const e = vn < -.7 ? Math.max(a.rest, b.rest) * .7 : 0; vset(_o5, nx, ny, nz); vmad(_o4, _o4, _o5, -vn); vcross(_o6, _o1, _o5); let den = sum + a.ii * vdot(_o6, _o6); vcross(_o6, _o3, _o5); den += b.ii * vdot(_o6, _o6); const j = -(1 + e) * vn / den, vt = vlen(_o4);
+        vscale(_o5, _o5, j); if (vt > 1e-5) vmad(_o5, _o5, _o4, -Math.min(.5 * j, vt / (den * 2)) / vt); this.impulse(a, _o1, _o5); vscale(_o5, _o5, -1); this.impulse(b, _o3, _o5); if (vn < -.15) { a.wake(); b.wake(); }
+      }
+      a.pos[0] += nx * c * ma / sum; a.pos[1] += ny * c * ma / sum; a.pos[2] += nz * c * ma / sum; b.pos[0] -= nx * c * mb / sum; b.pos[1] -= ny * c * mb / sum; b.pos[2] -= nz * c * mb / sum; a.touch = b.touch = 1;
+    }
+  },
+  /** 手・胴が物体を押す。反作用は質量比でプレイヤーへ返す */
+  push(o, c, r, vel, dt, H) {
+    const d = Collision.sdf(o.col, c[0], c[1], c[2]) - r; if (d >= 0) return; const nx = -Collision.nx, ny = -Collision.ny, nz = -Collision.nz; o.wake();
+    vset(_o2, c[0] - nx * -r - o.pos[0], c[1] - ny * -r - o.pos[1], c[2] - nz * -r - o.pos[2]); vclamp(_o2, o.br); vcopy(_o1, o.vel); const s = this.resolve(o, _o2, nx, ny, nz, .1, .5, vel); vsub(_o1, o.vel, _o1); const cap = 1500 * o.im * dt + 1; const l = vlen(_o1); if (l > cap) vmad(o.vel, o.vel, _o1, cap / l - 1);
+    const k = Math.min(-d, .06) * clamp(8 * o.im, .1, 1); o.pos[0] += nx * k; o.pos[1] += ny * k; o.pos[2] += nz * k; vmad(Player.vel, Player.vel, _o1, -Math.min(o.mass / 70, .5) * (l > cap ? cap / l : 1)); o.sync();
+    if (H && s > 1) { H.pulse(clamp(s / 6, .1, .8), 25); Sound.thud(MAT.rubber, s * .5); }
+  },
+  frame(dt) {
+    this.tick++; this.active = 0; this.lodN.fill(0); const O = this.objs, P = Player;
+    for (let i = 0; i < O.length; i++) {
+      const o = O[i], dist = vdist(o.pos, P.head); o.lod = o.holder || dist < 7 ? 0 : dist < 17 ? 1 : 2; this.lodN[o.lod]++; o.acc += dt;
+      if (o.lod === 0) { for (const H of Hands) if (H.active && H !== o.holder && !(H.held)) this.push(o, H.pos, HAND_R * .9, H.wv, dt, H); if (dist < 2 && !o.holder) for (let k = 0; k < BODY.length; k++) { _o5[0] = P.head[0]; _o5[1] = P.head[1] + BODY[k][0]; _o5[2] = P.head[2]; vcopy(this._bp, _o5); this.push(o, this._bp, BODY[k][1], P.vel, dt, null); } }
+      if (o.sleep) { o.acc = 0; continue; } this.active++;
+      let every = o.lod === 2 ? 4 : o.lod === 1 ? 1 : 1; if (o.lod && (!Renderer.seen(o.pos, o.br) || Performance.quality === 0)) every *= 2; if ((this.tick + o.id) % every) continue;
+      const t = Math.min(o.acc, .06); o.acc = 0; const n = o.lod === 0 ? clamp(Math.max(o.holder ? 2 : 1, Math.ceil(vlen(o.vel) * t / .07)), 1, 4) : 1; for (let k = 0; k < n; k++) this.step(o, t / n, o.lod === 2);
+    }
+    for (let i = 0; i < O.length; i++) for (let j = i + 1; j < O.length; j++) { const a = O[i], b = O[j]; if ((a.sleep && b.sleep) || a.lod + b.lod > 2) continue; const r = a.br + b.br; if (Math.abs(a.pos[0] - b.pos[0]) > r || Math.abs(a.pos[1] - b.pos[1]) > r || Math.abs(a.pos[2] - b.pos[2]) > r) continue; this.pair(a, b); if (b.kind !== 'ball') this.pair(b, a); a.sync(); b.sync(); }
+  },
+  _bp: V3()
+};
+
+/* ============================================================================
+   GRAB SYSTEM  -  掴む・持つ・引く・振る・投げる
+   ========================================================================== */
+const GrabSystem = {
+  update(dt) {
+    for (const H of Hands) {
+      if (!H.active) continue; const O = Physics.objs; let best = null, bd = .13;
+      if (!H.held) for (let i = 0; i < O.length; i++) { const o = O[i]; if (o.lod) continue; const d = Collision.sdf(o.col, H.pos[0], H.pos[1], H.pos[2]) - HAND_R; if (d < bd) { bd = d; best = o; } }
+      if (best) best.glow = 1;
+      if (best && H.grip > .55 && (H.gripT < .3 || APP.mode === 'pc')) this.grab(H, best); else if (H.held && H.grip < .4) this.release(H, true);
+    }
+    for (const o of Physics.objs) o.glow = Math.max(0, o.glow - dt * 6);
+  },
+  grab(H, o) {
+    if (o.holder) { o.holder.held = null; o.holder = null; } H.held = o; o.holder = H; o.wake(); qconj(_oq, H.wq); vsub(_o1, o.pos, H.pos); H.gOff = H.gOff || V3(); H.gQ = H.gQ || Q4(); qrot(H.gOff, _oq, _o1); qmul(H.gQ, _oq, o.q); H.pulse(.5, 35);
+  },
+  /** 力の上限つきで手の姿勢へ追従させる。重い物ほど遅れ、反作用で身体が引かれる */
+  drive(o, h) {
+    const H = o.holder; qrot(_o1, H.wq, H.gOff); vadd(_o1, _o1, H.pos); vsub(_o2, _o1, o.pos); if (vlen(_o2) > .9) { this.release(H, false); return; }
+    vscale(_o2, _o2, .55 / h); vsub(_o2, _o2, o.vel); vclamp(_o2, 1100 * o.im * h); vadd(o.vel, o.vel, _o2); if (o.mass > 15) { vmad(Player.vel, Player.vel, _o2, -o.mass / 110); vclamp(Player.vel, MAXV); }
+    qmul(_oq, H.wq, H.gQ); angVel(_o3, o.q, _oq, h); vscale(_o3, _o3, .5); vclamp(_o3, 25); const k = clamp(10 * o.im, .15, 1); for (let i = 0; i < 3; i++) o.w[i] = lerp(o.w[i], _o3[i], k);
+  },
+  /** 投げ: 直近の手の速度履歴 + 手首の回転 + 身体の速度 */
+  release(H, thrown) {
+    const o = H.held; if (!o) return; H.held = null; o.holder = null; o.wake(); if (!thrown) return;
+    H.avgVel(_o1, APP.time, .085); if (H.hasNative) { vscale(_o1, _o1, .6); vmad(_o1, _o1, H.native, .4); } Player.rotate(_o1, _o1);
+    Player.rotate(_o2, H.av); vclamp(_o2, 18); vsub(_o3, o.pos, H.pos); vcross(_o4, _o2, _o3); vscale(_o1, _o1, 1.25); vmad(_o1, _o1, _o4, .7); vadd(_o1, _o1, Player.vel); vclamp(_o1, 18);
+    const k = clamp(9 * o.im, .12, 1); for (let i = 0; i < 3; i++) o.vel[i] = lerp(o.vel[i], _o1[i], k); vcopy(o.w, _o2); if (vlen(o.vel) > 4) H.pulse(.35, 30);
+  }
+};
+
+/* ============================================================================
+   RENDERER  -  素の WebGL2。静的1VBO + インスタンス描画。ポストプロセスなし
+   ========================================================================== */
+const SUN = vnorm(vset(V3(), .52, .66, .55));
+const GLSL_SKY = `
+uniform highp vec3 uSun;
+vec3 skyFog(vec3 d){ float s=max(dot(normalize(vec3(d.x,0.02,d.z)),normalize(vec3(uSun.x,0.,uSun.z))),0.); return mix(vec3(.50,.62,.66),vec3(1.02,.74,.44),s*s*.75+.12); }
+vec3 tone(vec3 c){ c*=.86; c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14); return sqrt(clamp(c,0.,1.)); }`;
+const SH = {
+  worldV: `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec3 aT; layout(location=3) in vec2 aUV; layout(location=4) in vec4 aC; layout(location=5) in vec4 aM;
+layout(location=6) in vec4 i0; layout(location=7) in vec4 i1; layout(location=8) in vec4 i2; layout(location=9) in vec4 iC;
+uniform mat4 uVP, uSVP; uniform vec3 uCam; uniform float uFog;
+out vec3 vN,vT,vV; out vec4 vC; out vec2 vUV; out vec3 vS; flat out vec3 vM; out vec4 vF;
+${GLSL_SKY}
+void main(){
+  vec4 p=vec4(aP,1.); vec3 w=vec3(dot(i0,p),dot(i1,p),dot(i2,p));
+  vN=normalize(vec3(dot(i0.xyz,aN),dot(i1.xyz,aN),dot(i2.xyz,aN))); vT=vec3(dot(i0.xyz,aT),dot(i1.xyz,aT),dot(i2.xyz,aT));
+  vV=uCam-w; vUV=aUV; vC=vec4(aC.rgb*aC.rgb*iC.rgb*iC.rgb,aC.a); vM=vec3(floor(aM.x*255.+.5),aM.y,aM.z+iC.a);
+  vec4 s=uSVP*vec4(w+vN*.035,1.); vS=s.xyz*.5+.5;
+  float d=length(vV); vF=vec4(skyFog(-vV/max(d,.001)),1.-exp(-d*d*uFog)); gl_Position=uVP*vec4(w,1.);
+}`,
+  worldF: `#version 300 es
+precision mediump float; precision mediump sampler2DArray; precision highp sampler2DShadow;
+in highp vec3 vV; in vec3 vN,vT; in vec4 vC; in highp vec2 vUV; in highp vec3 vS; flat in vec3 vM; in vec4 vF;
+uniform sampler2DArray uTex; uniform sampler2DShadow uShadow; out vec4 o;
+${GLSL_SKY}
+void main(){
+  vec4 t=texture(uTex,vec3(vUV,vM.x)); vec3 n=normalize(vN), g=normalize(vT-n*dot(n,vT)); vec2 b=(t.xy*2.-1.)*1.25;
+  n=normalize(n+g*b.x+cross(n,g)*b.y); vec3 v=normalize(vV);
+  float l=max(dot(n,uSun),0.); vec2 e=abs(vS.xy-.5); float sh=(max(e.x,e.y)<.495&&vS.z<1.)?texture(uShadow,vS):1.; l*=sh;
+  vec3 c=vC.rgb*(t.z*1.7); float ao=vC.a;
+  vec3 amb=mix(vec3(.36,.25,.15),vec3(.36,.50,.70),n.y*.5+.5)*ao*ao;
+  float sp=pow(max(dot(n,normalize(v+uSun)),0.),mix(14.,90.,vM.y))*vM.y*t.w*1.6*sh; float fr=pow(1.-max(dot(n,v),0.),4.)*(.10+vM.y*.35)*ao;
+  vec3 r=c*(amb+vec3(2.5,1.95,1.28)*l*(.55+.45*ao)+vM.z*1.6)+vec3(1.,.82,.58)*sp+vec3(.55,.68,.8)*fr;
+  o=vec4(tone(mix(r,vF.rgb,vF.a)),1.);
+}`,
+  shadowV: `#version 300 es
+layout(location=0) in vec3 aP; uniform mat4 uSVP; void main(){gl_Position=uSVP*vec4(aP,1.);}`,
+  shadowF: `#version 300 es
+precision mediump float; void main(){}`,
+  skyV: `#version 300 es
+precision highp float; uniform vec4 uP; uniform mat4 uView; out vec3 vD;
+void main(){ vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.); vec3 d=vec3((p.x+uP.z)/uP.x,(p.y+uP.w)/uP.y,-1.); vD=d*mat3(uView); gl_Position=vec4(p,1.,1.); }`,
+  skyF: `#version 300 es
+precision highp float; in vec3 vD; out vec4 o;
+${GLSL_SKY}
+void main(){ vec3 d=normalize(vD); float h=max(d.y,0.); vec3 c=mix(skyFog(d),vec3(.13,.34,.62),1.-exp(-h*3.6)); float s=max(dot(d,uSun),0.);
+  c+=vec3(1.,.72,.38)*(pow(s,900.)*9.+pow(s,24.)*.28); float a=atan(d.z,d.x);
+  float cl=smoothstep(.25,1.,sin(a*3.+h*9.)*sin(a*7.-h*21.+1.3)*.6+sin(a*13.+h*34.)*.25)*smoothstep(.04,.2,h)*smoothstep(.75,.3,h); c=mix(c,vec3(1.15,1.02,.86),cl*.5);
+  float m=.075+.035*sin(a*5.+.7)+.022*sin(a*11.+2.)+.009*sin(a*29.); c=mix(c,skyFog(d)*vec3(.62,.72,.74),smoothstep(m+.003,m-.003,d.y)*.75);
+  float k=.03+.016*sin(a*8.+3.)+.01*sin(a*19.); c=mix(c,vec3(.27,.36,.22),smoothstep(k+.003,k-.003,d.y)*.7); o=vec4(tone(c),1.); }`,
+  partV: `#version 300 es
+precision highp float; layout(location=0) in vec4 iP; layout(location=1) in vec4 iC; layout(location=2) in vec4 iA; uniform mat4 uView,uProj; out vec2 vQ; out vec4 vC;
+void main(){ vec2 q=vec2(float(gl_VertexID&1)*2.-1.,float(gl_VertexID>>1)*2.-1.); vec4 c=uView*vec4(iP.xyz,1.); vec3 ax=mat3(uView)*iA.xyz; float L=length(ax);
+  if(L>.0001){ vec3 u=ax, r=cross(ax/L,c.xyz); r=r/max(length(r),.0001); c.xyz+=u*q.y+r*q.x*iP.w; } else c.xy+=q*iP.w; vQ=q; vC=iC; gl_Position=uProj*c; }`,
+  partF: `#version 300 es
+precision mediump float; in vec2 vQ; in vec4 vC; out vec4 o; void main(){ float a=max(0.,1.-dot(vQ,vQ)); o=vec4(sqrt(vC.rgb),vC.a*a); }`,
+  blobV: `#version 300 es
+precision highp float; layout(location=0) in vec4 iP; layout(location=1) in vec4 iN; uniform mat4 uVP; out vec2 vQ; out float vA;
+void main(){ vec2 q=vec2(float(gl_VertexID&1)*2.-1.,float(gl_VertexID>>1)*2.-1.); vec3 n=iN.xyz, t=normalize(abs(n.y)>.9?vec3(1.,0.,0.)-n*n.x:vec3(0.,1.,0.)-n*n.y), b=cross(n,t); vQ=q; vA=iN.w; gl_Position=uVP*vec4(iP.xyz+n*.012+(t*q.x+b*q.y)*iP.w,1.); }`,
+  blobF: `#version 300 es
+precision mediump float; in vec2 vQ; in float vA; out vec4 o; void main(){ float a=max(0.,1.-dot(vQ,vQ)); o=vec4(.05,.045,.06,a*a*vA); }`,
+  uiV: `#version 300 es
+precision highp float; uniform mat4 uVP,uM; uniform vec4 uR; out vec2 vU; void main(){ vec2 q=vec2(float(gl_VertexID&1),float(gl_VertexID>>1)); vU=q; gl_Position=uVP*uM*vec4((q-.5)*uR.xy,0.,1.); }`,
+  uiF: `#version 300 es
+precision mediump float; in vec2 vU; uniform sampler2D uTex; uniform highp vec4 uR; uniform highp vec4 uCur; out vec4 o; void main(){ vec4 c=texture(uTex,vU); vec2 d=(vU-uCur.xy)*uR.xy; if(uCur.z>.5&&dot(d,d)<.00006) c=vec4(1.,.79,.2,1.); o=c; }`
+};
+const MAXP = 200, SEG = { crate: [0, 10], ball: [10, 10], log: [20, 8], fruit: [28, 10], hand00: [38, 1], hand01: [39, 1], hand10: [40, 1], hand11: [41, 1] };
+const Renderer = {
+  gl: null, canvas: null, lost: false, prog: {}, vao: {}, buf: {}, tex: {}, texData: null, sVP: mat(), draws: 0, order: [],
+  inst: new Float32Array(42 * 16), counts: {}, views: [], nViews: 0,
+  pN: 0, pd: new Float32Array(MAXP * 12), ps: new Float32Array(MAXP * 8), pUp: new Float32Array(MAXP * 12), pCount: 0, pCursor: 0, blobs: new Float32Array(24 * 8), nBlob: 0, planes: new Float32Array(48), nPlanes: 0,
+  init(canvas) {
+    this.canvas = canvas;
+    const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', xrCompatible: !!navigator.xr }); if (!gl) throw new Error('WebGL2 を利用できません。');
+    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; if (!XRManager.busy) XRManager.end(); });
+    canvas.addEventListener('webglcontextrestored', () => { try { this.create(); this.lost = false; } catch (err) { UI.status('描画の復帰に失敗しました。ページを再読み込みしてください。', true); } });
+    for (let i = 0; i < 4; i++) this.views.push({ proj: mat(), view: mat(), vp: mat(), cam: V3(), x: 0, y: 0, w: 1, h: 1 });
+    this.order = World.chunks.slice(); this.makeTextures(); this.create();
+  },
+  program(v, f) {
+    const gl = this.gl, p = gl.createProgram(); for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error('shader: ' + gl.getShaderInfoLog(o)); gl.attachShader(p, o); gl.deleteShader(o); }
+    gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error('link: ' + gl.getProgramInfoLog(p));
+    const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); } return { p, u };
+  },
+  /** 法線xy + 明度 + 光沢 の8層テクスチャを数式から生成 */
+  makeTextures() {
+    const N = 256, L = 8, out = new Uint8Array(N * N * 4 * L), H = new Float32Array(N * N), A = new Float32Array(N * N);
+    const hash = (x, y, s) => { let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 2147483647 ^ 0x5bd1e995) | 0; h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; };
+    const noise = (u, v, p, s) => { const x = u * p, y = v * p, xi = Math.floor(x), yi = Math.floor(y); let fx = x - xi, fy = y - yi; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); const a = xi % p, b = (xi + 1) % p, c = yi % p, d = (yi + 1) % p; return lerp(lerp(hash(a, c, s), hash(b, c, s), fx), lerp(hash(a, d, s), hash(b, d, s), fx), fy); };
+    const fbm = (u, v, p, s) => noise(u, v, p, s) * .5 + noise(u, v, p * 2, s + 1) * .27 + noise(u, v, p * 4, s + 2) * .15 + noise(u, v, p * 8, s + 3) * .08;
+    const edge = (f, w) => clamp(Math.min(f, 1 - f) / w, 0, 1), strength = [5, 9, 5, 1.6, 6, 6, 9, 8], gloss = [.35, .1, .8, 1, .4, .3, .1, .2];
+    for (let l = 0; l < L; l++) {
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const u = i / N, v = j / N, k = j * N + i; let h, a; const n = fbm(u, v, 4, l * 7), g = noise(u, v, 64, l * 7 + 5);
+        if (l === 0) { const s = Math.min(edge(u, .012), edge(v, .012)); h = n * .35 + g * .08 + s * .5; a = .62 + n * .3 + g * .08 - (1 - s) * .22; }
+        else if (l === 1) { const c = Math.abs(noise(u, v, 5, 60) - .5) * 2, r = Math.abs(noise(u, v, 11, 61) - .5) * 2; h = clamp(c * 2.4, 0, 1) * .5 + clamp(r * 3, 0, 1) * .3 + n * .4; a = .38 + h * .38 + g * .1; }
+        else if (l === 2) { const X = u * 12, Y = v * 12, o = (Math.floor(X) + Math.floor(Y)) & 1, fx = X % 1 - .5, fy = Y % 1 - .5, p = o ? fx + fy : fx - fy, q = o ? fx - fy : fx + fy; h = clamp(1.3 - Math.hypot(p / .5, q / .13), 0, 1) * .6; a = .66 + g * .06 + h * .14 + n * .1; }
+        else if (l === 3) { const c = Math.abs(noise(u, v, 6, 80) - .5); h = n * .8; a = .72 + n * .25 + (c < .02 ? .25 : 0); }
+        else if (l === 4) { const fx = u * 16 % 1 - .5, fy = v * 16 % 1 - .5; h = clamp((.34 - Math.hypot(fx, fy)) * 9, 0, 1) * .5; a = .66 + h * .16 + g * .05; }
+        else if (l === 5) { const b = v * 5, row = Math.floor(b), s = edge(b % 1, .05), w = noise(u, v, 3, 90 + row), gr = Math.sin((v * 46 + w * 7 + noise(u, v, 8, 95)) * 6.283) * .5 + .5; h = gr * .16 + s * .55; a = .5 + gr * .13 + hash(row, 1, 97) * .16 + s * .06 + g * .05; }
+        else if (l === 6) { const f = noise(u, v, 40, 111), w = noise(u, v, 90, 112); h = f * .5 + w * .4; a = .36 + f * .24 + w * .16 + n * .2; }
+        else { const Y = v * 6, row = Math.floor(Y), X = u * 3 + (row & 1) * .5, s = Math.min(edge(X % 1, .035), edge(Y % 1, .07)); h = s * .6 + n * .22 + g * .07; a = .46 + s * .16 + hash(Math.floor(X) % 3, row, 131) * .16 + n * .14; }
+        H[k] = h; A[k] = a;
+      }
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const k = j * N + i, o = (l * N * N + k) * 4, dx = (H[j * N + (i + N - 1) % N] - H[j * N + (i + 1) % N]) * strength[l] * .5, dy = (H[(j + N - 1) % N * N + i] - H[(j + 1) % N * N + i]) * strength[l] * .5, q = 1 / Math.sqrt(1 + dx * dx + dy * dy);
+        out[o] = (dx * q * .5 + .5) * 255; out[o + 1] = (dy * q * .5 + .5) * 255; out[o + 2] = clamp(A[k], 0, 1) * 255; out[o + 3] = clamp(gloss[l] * (.6 + H[k] * .6), 0, 1) * 255;
+      }
+    }
+    this.texData = out;
+  },
+  create() {
+    const gl = this.gl, G = this.prog; G.world = this.program(SH.worldV, SH.worldF); G.shadow = this.program(SH.shadowV, SH.shadowF); G.sky = this.program(SH.skyV, SH.skyF); G.part = this.program(SH.partV, SH.partF); G.blob = this.program(SH.blobV, SH.blobF); G.ui = this.program(SH.uiV, SH.uiF);
+    this.buf.inst = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.inst); gl.bufferData(gl.ARRAY_BUFFER, this.inst.byteLength, gl.DYNAMIC_DRAW);
+    const mesh = (d, seg) => {
+      const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d.vb, gl.STATIC_DRAW);
+      const at = (i, n, t, norm, off) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, t, norm, 36, off); }; at(0, 3, gl.FLOAT, false, 0); at(1, 3, gl.BYTE, true, 12); at(2, 3, gl.BYTE, true, 16); at(3, 2, gl.FLOAT, false, 20); at(4, 4, gl.UNSIGNED_BYTE, true, 28); at(5, 4, gl.UNSIGNED_BYTE, true, 32);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.ib, gl.STATIC_DRAW);
+      if (seg) { gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.inst); for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(6 + i); gl.vertexAttribPointer(6 + i, 4, gl.FLOAT, false, 64, seg[0] * 64 + i * 16); gl.vertexAttribDivisor(6 + i, 1); } }
+      gl.bindVertexArray(null); return v;
+    };
+    this.vao.world = mesh(World.staticMesh); for (const k in World.protos) this.vao[k] = mesh(World.protos[k], SEG[k]);
+    const quads = (name, size, n) => { const v = this.vao[name] = gl.createVertexArray(), b = this.buf[name] = gl.createBuffer(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, size, gl.DYNAMIC_DRAW); for (let i = 0; i < n; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 4, gl.FLOAT, false, n * 16, i * 16); gl.vertexAttribDivisor(i, 1); } gl.bindVertexArray(null); };
+    quads('part', this.pUp.byteLength, 3); quads('blob', this.blobs.byteLength, 2); this.vao.empty = gl.createVertexArray();
+    const T = this.tex.mat = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, T); gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 9, gl.RGBA8, 256, 256, 8); gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 256, 256, 8, gl.RGBA, gl.UNSIGNED_BYTE, this.texData); gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR); const an = gl.getExtension('EXT_texture_filter_anisotropic'); if (an) gl.texParameterf(gl.TEXTURE_2D_ARRAY, an.TEXTURE_MAX_ANISOTROPY_EXT, 2);
+    UI.createTextures(gl); this.bakeShadow();
+  },
+  /** 静的な影は起動時に1度だけ描く。実行中のコストは1サンプルのみ */
+  bakeShadow() {
+    const gl = this.gl, S = 2048, t = this.tex.shadow = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, S, S);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0); gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+    const r = V3(), u = V3(), W = 27, D = 90; vnorm(vcross(r, [0, 1, 0], SUN)); vcross(u, SUN, r); const m = this.sVP; m.fill(0); for (let i = 0; i < 3; i++) { m[i * 4] = r[i] / W; m[i * 4 + 1] = u[i] / W; m[i * 4 + 2] = -SUN[i] / D; } m[15] = 1; m[13] = -4 * u[1] / W;
+    gl.viewport(0, 0, S, S); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.clearDepth(1); gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 3); gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.prog.shadow.p); gl.uniformMatrix4fv(this.prog.shadow.u.uSVP, false, m); gl.bindVertexArray(this.vao.world); gl.drawElements(gl.TRIANGLES, World.staticMesh.count, gl.UNSIGNED_INT, 0);
+    gl.disable(gl.POLYGON_OFFSET_FILL); gl.bindVertexArray(null); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb);
+  },
+  resize() { const c = this.canvas, d = Math.min(window.devicePixelRatio || 1, 1.75), w = Math.max(1, Math.round(c.clientWidth * d)), h = Math.max(1, Math.round(c.clientHeight * d)); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } },
+  /* ---- パーティクル (固定長プール) ---- */
+  spawnP(x, y, z, vx, vy, vz, size, r, g, b, a, life, stretch, grav) { const i = this.pCursor; this.pCursor = (i + 1) % MAXP; const o = i * 12, s = i * 8, d = this.pd; d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = size; d[o + 4] = r; d[o + 5] = g; d[o + 6] = b; d[o + 7] = a; d[o + 8] = stretch; const p = this.ps; p[s] = vx; p[s + 1] = vy; p[s + 2] = vz; p[s + 3] = life; p[s + 4] = life; p[s + 5] = grav; },
+  dust(p, n, count, s, m) { if (Performance.quality === 0) count = Math.ceil(count / 3); const ice = m === MAT.ice, gr = m === MAT.moss || m === MAT.grass || m === MAT.leaf; for (let i = 0; i < count; i++) { const a = Math.random() * 6.28, q = .4 + Math.random(); this.spawnP(p[0], p[1], p[2], n[0] * q * s + Math.cos(a) * s, n[1] * q * s + Math.random() * s, n[2] * q * s + Math.sin(a) * s, .012 + Math.random() * .03 * (1 + s), ice ? .7 : gr ? .3 : .55, ice ? .9 : gr ? .4 : .46, ice ? 1 : gr ? .14 : .33, .55, .35 + Math.random() * .35, 0, 1.2); } },
+  burst(p, count, r, g, b, v, dy = 0) { if (Performance.quality === 0) count >>= 1; for (let i = 0; i < count; i++) { const a = Math.random() * 6.28, u = Math.random() * 2 - 1, s = Math.sqrt(1 - u * u), q = v * (.4 + Math.random() * .6); this.spawnP(p[0], p[1] + dy, p[2], Math.cos(a) * s * q, u * q, Math.sin(a) * s * q, .014, r, g, b, .95, .4 + Math.random() * .4, .035, 4); } },
+  streak(P) { const V = P.vel, s = P.speed, a = Math.random() * 6.28, r = .7 + Math.random() * .9; vset(_a, V[0] / s, V[1] / s, V[2] / s); vset(_b, Math.abs(_a[1]) > .9 ? 1 : 0, Math.abs(_a[1]) > .9 ? 0 : 1, 0); vnorm(vcross(_c, _a, _b)); vcross(_b, _a, _c); const x = Math.cos(a) * r, y = Math.sin(a) * r; this.spawnP(P.head[0] + _a[0] * 2.4 + _c[0] * x + _b[0] * y, P.head[1] + _a[1] * 2.4 + _c[1] * x + _b[1] * y, P.head[2] + _a[2] * 2.4 + _c[2] * x + _b[2] * y, -_a[0] * 2, -_a[1] * 2, -_a[2] * 2, .004, 1, .96, .86, clamp((s - 5) * .09, .1, .45), .35, .09, 0); },
+  simulate(dt) {
+    let n = 0; const D = this.pd, S = this.ps, U = this.pUp;
+    for (let i = 0; i < MAXP; i++) { const s = i * 8; if (S[s + 3] <= 0) continue; S[s + 3] -= dt; if (S[s + 3] <= 0) continue; const o = i * 12, k = S[s + 3] / S[s + 4]; S[s + 1] -= S[s + 5] * dt; for (let a = 0; a < 3; a++) D[o + a] += S[s + a] * dt; const q = n++ * 12, st = D[o + 8]; for (let a = 0; a < 7; a++) U[q + a] = D[o + a]; U[q + 3] = D[o + 3] * (st ? 1 : 1.6 - k * .6); U[q + 7] = D[o + 7] * k; U[q + 8] = S[s] * st; U[q + 9] = S[s + 1] * st; U[q + 10] = S[s + 2] * st; }
+    this.pCount = n;
+  },
+  blob(p, r, a, skip) {
+    if (this.nBlob >= 24) return; vset(_a, p[0], p[1], p[2]); const n = Collision.query(p[0], p[1] - 1.2, p[2], 1.5, this._bl); let d = 0;
+    for (let k = 0; k < 14; k++) { d = Collision.nearest(this._bl, n, _a[0], _a[1], _a[2]); if (d < .012) break; _a[1] -= d; if (p[1] - _a[1] > 2.4) return; } if (d >= .012 || Collision.ny < .5) return;
+    const h = p[1] - _a[1] - skip, o = this.nBlob++ * 8, B = this.blobs, f = clamp(1 - h / 2.2, 0, 1); B[o] = _a[0]; B[o + 1] = _a[1] - d; B[o + 2] = _a[2]; B[o + 3] = r * (1.15 + Math.max(0, h) * .5); B[o + 4] = Collision.nx; B[o + 5] = Collision.ny; B[o + 6] = Collision.nz; B[o + 7] = a * f * f;
+  },
+  _bl: [],
+  setInst(slot, p, q, sx, sy, sz, r, g, b, e) { const m = mfromRT(_im, q, p), I = this.inst, o = slot * 16; for (let a = 0; a < 3; a++) { I[o + a * 4] = m[a] * sx; I[o + a * 4 + 1] = m[4 + a] * sy; I[o + a * 4 + 2] = m[8 + a] * sz; I[o + a * 4 + 3] = m[12 + a]; } I[o + 12] = r; I[o + 13] = g; I[o + 14] = b; I[o + 15] = e; },
+  /** 描画用インスタンスと影の更新 (1フレームに1回。両目で共有) */
+  prepare(t) {
+    const C = this.counts; C.crate = C.ball = C.log = C.fruit = 0; this.nBlob = 0; const far = Performance.quality === 0 ? 26 : 45, P = Player;
+    for (const o of Physics.objs) { const d = vdist(o.pos, P.head); if (d > far || !this.seen(o.pos, o.br)) continue; const s = SEG[o.kind], i = C[o.kind]; if (i >= s[1]) continue; C[o.kind]++; const k = o.kind === 'log' ? 1 : o.size; this.setInst(s[0] + i, o.pos, o.q, k, k, k, o.color[0], o.color[1], o.color[2], o.glow * .22); if (d < 8) this.blob(o.pos, o.br * .85, .5, o.br * .6); }
+    for (const f of World.fruits) { if (f.got || vdist(f.p, P.head) > far) continue; qyaw(_iq, t * 1.6); vcopy(_f, f.p); _f[1] += Math.sin(t * 2.2 + f.p[0]) * .05; this.setInst(SEG.fruit[0] + C.fruit++, _f, _iq, 1.15, 1.15, 1.15, 1, .84, .2, .25); }
+    for (let i = 0; i < 4; i++) C['hand' + (i >> 1) + (i & 1)] = 0;
+    for (const H of Hands) { if (!H.active && !(APP.mode === 'pc' && H.connected)) continue; const f = H.grip > .5 || H.held ? 1 : 0, k = HKEY[H.side * 2 + f]; C[k] = 1; const g = H.contact ? 1.12 : 1, dim = H.tracked ? 1 : .6; this.setInst(SEG[k][0], H.pos, H.wray, 1, 1, 1, g * dim, g * dim, g * dim, 0); this.blob(H.pos, .085, .55, .05); }
+    this.blob(P.head, .3, .5, .7);
+    const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.inst); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst);
+    if (this.pCount) { gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.part); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.pUp, 0, this.pCount * 12); }
+    if (this.nBlob) { gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.blob); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.blobs, 0, this.nBlob * 8); }
+    // チャンクを手前から並べ、早期Zを効かせる (挿入ソート。割り当てなし)
+    const O = this.order; for (const c of O) c.d = c.ground ? 1e6 : vdist(c.c, P.head) - c.r; for (let i = 1; i < O.length; i++) { const x = O[i]; let j = i - 1; while (j >= 0 && O[j].d > x.d) { O[j + 1] = O[j]; j--; } O[j + 1] = x; }
+  },
+  extract(v, o) { const m = v.vp, F = this.planes; for (let i = 0; i < 6; i++) { const a = i >> 1, s = i & 1 ? -1 : 1, k = o + i * 4; let x = m[3] + s * m[a], y = m[7] + s * m[4 + a], z = m[11] + s * m[8 + a], w = m[15] + s * m[12 + a]; const l = Math.hypot(x, y, z) || 1; F[k] = x / l; F[k + 1] = y / l; F[k + 2] = z / l; F[k + 3] = w / l; } },
+  inView(i, c, r) { const F = this.planes; for (let k = i * 24, e = k + 24; k < e; k += 4) if (F[k] * c[0] + F[k + 1] * c[1] + F[k + 2] * c[2] + F[k + 3] < -r) return false; return true; },
+  /** どちらかの目に映るか (前フレームの視錐台。物理の間引きにも使用) */
+  seen(c, r) { if (!this.nPlanes) return true; for (let i = 0; i < this.nPlanes; i++) if (this.inView(i, c, r + .3)) return true; return false; },
+  render(fb, t) {
+    const gl = this.gl; if (this.lost || gl.isContextLost()) return; this.draws = 0; this.nPlanes = Math.min(this.nViews, 2); for (let i = 0; i < this.nPlanes; i++) this.extract(this.views[i], i * 24);
+    this.prepare(t); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.depthMask(true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.cullFace(gl.BACK);
+    const W = this.prog.world, far = Performance.quality === 0 ? 45 : 90;
+    for (let i = 0; i < this.nViews; i++) {
+      const v = this.views[i]; if (v.w < 1 || v.h < 1) continue; const pi = Math.min(i, 1); gl.viewport(v.x, v.y, v.w, v.h); gl.disable(gl.BLEND); gl.enable(gl.CULL_FACE);
+      gl.useProgram(W.p); gl.uniformMatrix4fv(W.u.uVP, false, v.vp); gl.uniformMatrix4fv(W.u.uSVP, false, this.sVP); gl.uniform3f(W.u.uCam, v.cam[0], v.cam[1], v.cam[2]); gl.uniform3f(W.u.uSun, SUN[0], SUN[1], SUN[2]); gl.uniform1f(W.u.uFog, .0002); gl.uniform1i(W.u.uTex, 0); gl.uniform1i(W.u.uShadow, 1);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tex.shadow); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.tex.mat);
+      for (const k of DYN) { const n = this.counts[k]; if (!n) continue; gl.bindVertexArray(this.vao[k]); gl.drawElementsInstanced(gl.TRIANGLES, World.protos[k].count, gl.UNSIGNED_INT, 0, n); this.draws++; }
+      gl.bindVertexArray(this.vao.world); gl.vertexAttrib4f(6, 1, 0, 0, 0); gl.vertexAttrib4f(7, 0, 1, 0, 0); gl.vertexAttrib4f(8, 0, 0, 1, 0); gl.vertexAttrib4f(9, 1, 1, 1, 0);
+      for (const c of this.order) { if (!c.ground && (c.d > far || !this.inView(pi, c.c, c.r))) continue; gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, c.start * 4); this.draws++; }
+      const S = this.prog.sky; gl.disable(gl.CULL_FACE); gl.depthMask(false); gl.useProgram(S.p); gl.uniform4f(S.u.uP, v.proj[0], v.proj[5], v.proj[8], v.proj[9]); gl.uniformMatrix4fv(S.u.uView, false, v.view); gl.uniform3f(S.u.uSun, SUN[0], SUN[1], SUN[2]); gl.bindVertexArray(this.vao.empty); gl.drawArrays(gl.TRIANGLES, 0, 3); this.draws++;
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      if (this.nBlob) { const B = this.prog.blob; gl.useProgram(B.p); gl.uniformMatrix4fv(B.u.uVP, false, v.vp); gl.bindVertexArray(this.vao.blob); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.nBlob); this.draws++; }
+      if (this.pCount) { const Q = this.prog.part; gl.useProgram(Q.p); gl.uniformMatrix4fv(Q.u.uView, false, v.view); gl.uniformMatrix4fv(Q.u.uProj, false, v.proj); gl.bindVertexArray(this.vao.part); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.pCount); this.draws++; }
+      gl.depthMask(true); this.draws += UI.draw(gl, this.prog.ui, v);
+    }
+    gl.bindVertexArray(null);
+  }
+};
+const _im = mat(), _iq = Q4(), HKEY = ['hand00', 'hand01', 'hand10', 'hand11'], DYN = Object.keys(SEG);
+
+/* ============================================================================
+   XR MANAGER  -  セッションの開始・終了・再開と、実コントローラー姿勢の取得
+   ========================================================================== */
+const XRManager = {
+  supported: false, session: null, ref: null, layer: null, busy: false, hz: 0, rates: null, needPlace: false, recenter: false, seen: [false, false], pinch: [0, 0], scale: 1,
+  async check() {
+    if (!navigator.xr) { this.supported = false; return window.isSecureContext ? 'このブラウザはWebXRに対応していません。PCモードで遊べます。' : 'VRには安全な接続が必要です。HTTPS、localhost、またはファイルとして開いてください。PCモードは使えます。'; }
+    try { this.supported = await navigator.xr.isSessionSupported('immersive-vr'); } catch (e) { this.supported = false; return 'WebXRの使用が許可されていません。PCモードで遊べます。'; }
+    return this.supported ? 'VRの準備ができました。' : 'このブラウザではVRを使えません。Quest 2本体のブラウザで開いてください。PCモードは使えます。';
+  },
+  async enter() {
+    if (this.busy || this.session) return; this.busy = true; let s = null, stage = 'requestSession'; UI.status('VRを開始しています…');
+    try {
+      try { s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] }); }
+      catch (e) { if (e && (e.name === 'NotSupportedError' || e.name === 'TypeError')) s = await navigator.xr.requestSession('immersive-vr'); else throw e; } // 追加機能なしで再試行
+      this.session = s; let ended = false;
+      s.addEventListener('end', () => { ended = true; this.onEnd(s); }); const alive = () => { if (ended) throw new Error('session ended'); };
+      const gl = Renderer.gl; stage = 'makeXRCompatible';
+      // GPUの切り替えで描画が一度失われることがある。復帰を待ってから続ける
+      const ready = async () => { for (let i = 0; i < 60 && (Renderer.lost || gl.isContextLost()); i++) { await new Promise(k => setTimeout(k, 100)); alive(); } if (Renderer.lost || gl.isContextLost()) throw new Error('WebGL context lost'); };
+      if (gl.makeXRCompatible) { try { await gl.makeXRCompatible(); } catch (e) { alive(); await new Promise(k => setTimeout(k, 50)); await ready(); await gl.makeXRCompatible(); } } alive(); await ready(); stage = 'XRWebGLLayer';
+      try { this.layer = new XRWebGLLayer(s, gl, { antialias: true, alpha: false }); } catch (e) { this.layer = new XRWebGLLayer(s, gl); }
+      s.updateRenderState({ baseLayer: this.layer, depthNear: .04, depthFar: 260 }); stage = 'referenceSpace';
+      let ref; try { ref = await s.requestReferenceSpace('local-floor'); } catch (e) { alive(); ref = await s.requestReferenceSpace('local'); } alive(); this.ref = ref;
+      ref.addEventListener('reset', () => { this.recenter = true; });
+      s.addEventListener('inputsourceschange', e => { for (const r of e.removed) { const H = this.handOf(r); if (H) H.drop(); } });
+      const pin = v => e => { const i = e.inputSource && e.inputSource.handedness === 'left' ? 0 : e.inputSource && e.inputSource.handedness === 'right' ? 1 : -1; if (i >= 0) this.pinch[i] = v; }; s.addEventListener('selectstart', pin(1)); s.addEventListener('selectend', pin(0));
+      this.rates = s.supportedFrameRates ? Array.from(s.supportedFrameRates) : null; this.hz = s.frameRate || 72; this.setHz(72); stage = 'start'; // 周波数の変更は待たない
+      this.needPlace = true; this.recenter = false; this.scale = 1; this.pinch[0] = this.pinch[1] = 0; APP.start('vr'); this.applyQuality();
+    } catch (e) {
+      if (s && this.session === s) { try { await s.end(); } catch (x) { this.onEnd(s); } }
+      const n = e && e.name || 'Error', why = n === 'NotAllowedError' ? 'VRの使用が許可されませんでした。ブラウザのサイト設定でVRを許可してください。' : n === 'SecurityError' ? 'ブラウザの安全設定でVRが止められました。HTTPSのURLで開いてください。' : n === 'InvalidStateError' && stage === 'requestSession' ? '別のページがVRを使用中です。ほかのVRページを閉じてから、もう一度お試しください。' : n === 'NotSupportedError' ? 'ブラウザがVRを開始できませんでした。Questのブラウザを一度終了して、開き直してください。' : 'VRの準備中に失敗しました。ページを再読み込みして、もう一度お試しください。';
+      const where = window.top !== window ? ' 別のページの中に埋め込まれているため、直接開いてください。' : location.protocol !== 'https:' ? ' このページはHTTPSで開かれていません。HTTPSのURLで開くと解決する場合があります。' : '';
+      UI.status(why + where + ' [' + location.protocol + ' ' + stage + ' / ' + n + ': ' + String(e && e.message || e).slice(0, 160) + ']', true);
+    } finally { this.busy = false; }
+  },
+  async setHz(v) { const s = this.session; if (!s || !this.rates || !s.updateTargetFrameRate || !this.rates.includes(v)) { this.hz = s && s.frameRate || 72; return; } try { await s.updateTargetFrameRate(v); this.hz = v; Performance.reset(1 / v); } catch (e) { this.hz = s.frameRate || 72; } },
+  end() { const s = this.session; if (s) { try { const p = s.end(); if (p && p.catch) p.catch(() => {}); } catch (e) { this.onEnd(s); } } },
+  onEnd(s) { if (this.session !== s) return; this.session = null; this.ref = null; this.layer = null; for (const H of Hands) H.drop(); APP.toMenu('VRを終了しました。もう一度開始できます。'); },
+  applyQuality() { if (this.layer && 'fixedFoveation' in this.layer) { try { this.layer.fixedFoveation = [1, .75, .45][Performance.quality]; } catch (e) { /* 非対応端末は無視 */ } } this.scale = [.78, .9, 1][Performance.quality]; },
+  handOf(src) { return src.handedness === 'left' ? Hands[0] : src.handedness === 'right' ? Hands[1] : null; },
+  /** 1フレーム分の姿勢を読む。頭の姿勢が取れなければ false */
+  read(frame, dt, t) {
+    const ref = this.ref, pose = ref && frame.getViewerPose(ref); if (!pose) return false; const P = Player, hp = pose.transform.position, hq = pose.transform.orientation;
+    vcopy(P.headLP, P.headL); vset(_f, fin(hp.x), fin(hp.y), fin(hp.z)); qcopy(_c4, P.headQ); P.headQ[0] = hq.x; P.headQ[1] = hq.y; P.headQ[2] = hq.z; P.headQ[3] = hq.w; qnorm(P.headQ);
+    if (this.needPlace) { vcopy(P.headL, _f); vset(_a, 0, 0, -1); qrot(_a, P.headQ, _a); P.yaw = -Math.atan2(-_a[0], -_a[2]); P.respawn(); for (const H of Hands) H.fresh = true; this.needPlace = false; }
+    else if (this.recenter || vdist(_f, P.headL) > .7) { // 再センタリングや座標系の飛び: ワールド上の頭の位置と向きを保つ
+      vcopy(_e, P.head); vset(_a, 0, 0, -1); qrot(_b, _c4, _a); qrot(_a, P.headQ, _a); P.yaw += Math.atan2(-_b[0], -_b[2]) - Math.atan2(-_a[0], -_a[2]); vcopy(_d, P.vel); vcopy(P.headL, _f); P.placeHead(_e); vcopy(P.vel, _d); for (const H of Hands) H.fresh = true; this.recenter = false;
+    } else vcopy(P.headL, _f);
+    // 描画用ビュー
+    qyaw(_qy, P.yaw); this.pose = pose; this.seen[0] = this.seen[1] = false; const src = this.session.inputSources;
+    for (let i = 0; i < src.length; i++) {
+      const s = src[i], H = this.handOf(s); if (!H || this.seen[H.side]) continue; this.seen[H.side] = true; if (!H.connected) { H.fresh = true; H.connected = true; }
+      const ray = frame.getPose(s.targetRaySpace, ref), g = s.gripSpace ? frame.getPose(s.gripSpace, ref) : null, p = g || ray; H.hasNative = false;
+      if (p) {
+        const a = p.transform.position, q = p.transform.orientation, r = ray ? ray.transform.orientation : q; vset(_h1, a.x, a.y, a.z); _hq[0] = q.x; _hq[1] = q.y; _hq[2] = q.z; _hq[3] = q.w; _hr[0] = r.x; _hr[1] = r.y; _hr[2] = r.z; _hr[3] = r.w;
+        vset(_h2, 0, 0, -.045); qrot(_h2, _hr, _h2); vadd(_h1, _h1, _h2); // 握りの中心から掌の先へ
+        const lv = p.linearVelocity; if (lv) { vset(H.native, lv.x, lv.y, lv.z); H.hasNative = vfinite(H.native); vclamp(H.native, 16); }
+        H.feed(_h1, _hq, _hr, dt, t);
+      } else H.feed(null, null, null, dt, t);
+      const gp = s.gamepad; H.gamepad = gp || null; H.buttonsPrev.set(H.buttons); H.buttons.fill(0); let trig = this.pinch[H.side], grip = s.hand || !gp ? this.pinch[H.side] : 0;
+      if (gp) { const b = gp.buttons, n = Math.min(b.length, 8); for (let k = 0; k < n; k++) H.buttons[k] = b[k] ? b[k].value || (b[k].pressed ? 1 : 0) : 0; for (let k = 0; k < 4; k++) H.axes[k] = k < gp.axes.length ? clamp(fin(gp.axes[k]), -1, 1) : 0; if (n) trig = H.buttons[0]; if (!s.hand && n > 1) grip = H.buttons[1]; }
+      H.setButtons(grip, trig, dt);
+    }
+    for (let i = 0; i < 2; i++) if (!this.seen[i] && Hands[i].connected) Hands[i].drop();
+    return true;
+  },
+  views() {
+    const P = Player, V = this.pose.views, L = this.layer; mfromRT(_rm, qyaw(_qy, P.yaw), P.rig); minvRigid(_ri, _rm); const n = Renderer.nViews = Math.min(V.length, Renderer.views.length);
+    for (let i = 0; i < n; i++) { const x = V[i], v = Renderer.views[i]; if (this.scale < 1 && x.requestViewportScale) x.requestViewportScale(this.scale); const w = L.getViewport(x); v.x = w ? w.x : 0; v.y = w ? w.y : 0; v.w = w ? w.width : 0; v.h = w ? w.height : 0; v.proj.set(x.projectionMatrix); mmul(v.view, x.transform.inverse.matrix, _ri); mmul(v.vp, v.proj, v.view); const p = x.transform.position; vset(_a, p.x, p.y, p.z); P.toWorld(v.cam, _a); }
+  }
+};
+const _h1 = V3(), _h2 = V3(), _hq = Q4(), _hr = Q4(), _c4 = Q4(), _rm = mat(), _ri = mat();
+
+/* ============================================================================
+   INPUT MANAGER  -  VRのスティック / ボタンと、PCデバッグ用の手のシミュレーション
+   ========================================================================== */
+const InputManager = {
+  keys: Object.create(null), look: { yaw: 0, pitch: -.08 }, mouse: [false, false], dx: 0, dy: 0, wheel: 0, snapArmed: true, smooth: false, jump: false, thrust: 0,
+  desk: [{ off: V3(), cur: V3(), was: false }, { off: V3(), cur: V3(), was: false }],
+  init(canvas) {
+    window.addEventListener('keydown', e => { if (APP.mode !== 'pc') return; if (!e.repeat) { if (e.code === 'Space') this.jump = true; if (e.code === 'KeyH') UI.setDebug(!UI.debug); if (e.code === 'KeyR') Player.respawn(); if (e.code === 'KeyF') this.thrust = .12; } this.keys[e.code] = true; if (/^(Space|Key[WASD]|Arrow)/.test(e.code) && e.target.tagName !== 'BUTTON') e.preventDefault(); });
+    window.addEventListener('keyup', e => { this.keys[e.code] = false; }); window.addEventListener('blur', () => this.clear());
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+    canvas.addEventListener('mousedown', e => { if (APP.mode !== 'pc') return; canvas.focus(); if (document.pointerLockElement !== canvas && canvas.requestPointerLock) { try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (x) { /* ロック不可でもドラッグ操作は可能 */ } } if (e.button === 0) this.mouse[0] = true; if (e.button === 2) this.mouse[1] = true; e.preventDefault(); });
+    window.addEventListener('mouseup', e => { if (e.button === 0) this.mouse[0] = false; if (e.button === 2) this.mouse[1] = false; });
+    window.addEventListener('mousemove', e => { if (APP.mode !== 'pc') return; if (document.pointerLockElement === canvas || this.mouse[0] || this.mouse[1]) { this.dx += clamp(fin(e.movementX), -200, 200); this.dy += clamp(fin(e.movementY), -200, 200); } });
+    canvas.addEventListener('wheel', e => { if (APP.mode === 'pc') { this.wheel += Math.sign(e.deltaY); e.preventDefault(); } }, { passive: false });
+    document.addEventListener('pointerlockchange', () => { const on = document.pointerLockElement === canvas; if (!on) this.clear(); if (APP.mode === 'pc') UI.pause(!on); });
+  },
+  clear() { for (const k in this.keys) this.keys[k] = false; this.mouse[0] = this.mouse[1] = false; this.jump = false; this.dx = this.dy = this.wheel = 0; },
+  reset() { this.clear(); this.look.yaw = 0; this.look.pitch = -.08; this.thrust = 0; this.snapArmed = true; for (const d of this.desk) d.was = false; },
+  vr(dt) {
+    const L = Hands[0], R = Hands[1], x = R.active ? R.axes[2] : 0;
+    if (this.smooth) { if (Math.abs(x) > .2) Player.turn(-x * 1.9 * dt); } else if (Math.abs(x) > .7 && this.snapArmed) { this.snapArmed = false; Player.turn(-Math.sign(x) * Math.PI / 6); } else if (Math.abs(x) < .3) this.snapArmed = true;
+    if ((L.buttons[4] > .5 && L.buttonsPrev[4] <= .5) || (L.buttons[5] > .5 && L.buttonsPrev[5] <= .5)) UI.togglePanel();
+  },
+  /** PC: コントローラー姿勢を作り、VRとまったく同じ Hand.feed 以降の処理へ流す */
+  pc(dt, t) {
+    const P = Player, K = this.keys, L = this.look, hold = Hands[0].contact && this.mouse[0] || Hands[1].contact && this.mouse[1], mx = this.dx, my = this.dy; this.dx = this.dy = 0;
+    if (!hold) { L.yaw -= mx * .0023; L.pitch = clamp(L.pitch - my * .0023, -1.5, 1.5); } if (K.ArrowLeft) L.yaw += 1.8 * dt; if (K.ArrowRight) L.yaw -= 1.8 * dt; if (K.ArrowUp) L.pitch = clamp(L.pitch + 1.3 * dt, -1.5, 1.5); if (K.ArrowDown) L.pitch = clamp(L.pitch - 1.3 * dt, -1.5, 1.5);
+    P.yaw = 0; vcopy(P.headLP, P.headL); vset(P.headL, 0, 1.2, 0); qyawpitch(P.headQ, L.yaw, L.pitch); if (this.thrust > 0) this.thrust -= dt;
+    for (let i = 0; i < 2; i++) {
+      const H = Hands[i], D = this.desk[i], s = i ? 1 : -1, on = this.mouse[i], thr = this.thrust > 0 && H.held; H.connected = true;
+      if (on) {
+        if (!D.was) vset(D.off, s * .15, -.06, -.95);
+        if (H.contact && !D.touch) { D.touch = true; vsub(_a, H.anchor, P.head); vmad(_a, _a, H.n, -.012); qconj(_hq, P.headQ); qrot(D.off, _hq, _a); }
+        if (H.contact) { // マウスの動きを接触面に沿った手の動きへ変換 (壁: 上下左右 / 床と天井: 前後左右)
+          const flat = Math.abs(H.n[1]) > .7, c = Math.cos(L.yaw), q = Math.sin(L.yaw); vset(_b, c * mx + (flat ? q * my : 0), flat ? 0 : -my, -q * mx + (flat ? c * my : 0)); vmad(_b, _b, H.n, -vdot(_b, H.n)); vscale(_b, _b, .003); vmad(_b, _b, H.n, this.wheel * .07);
+          qconj(_hq, P.headQ); qrot(_b, _hq, _b); vadd(D.off, D.off, _b); vclamp(D.off, 1.1);
+        } else { D.touch = false; D.off[2] = clamp(D.off[2] + this.wheel * .07 - (thr ? 9 * dt : 0), -1.6, -.25); }
+        qrot(_a, P.headQ, D.off); if (!H.contact && !H.held) this.aim(_a);
+      } else { D.touch = false; vset(_a, s * .24, -.4 + Math.sin(t * 1.7 + i) * .008, -.42); qyawpitch(_hq, L.yaw, L.pitch * .35); qrot(_a, _hq, _a); }
+      vadd(_a, _a, P.headL); if (!D.init) { D.init = true; vcopy(D.cur, _a); } vsub(_b, _a, D.cur); vclamp(_b, (H.contact ? 5 : thr ? 14 : 7) * dt); vadd(D.cur, D.cur, _b);
+      H.feed(D.cur, P.headQ, P.headQ, dt, t); const g = on && !(this.thrust > 0 && this.thrust < .03 && H.held) ? 1 : 0; H.setButtons(g, g, dt); if (!on) { H.active = false; if (H.contact) Movement.release(H, true); H.reseat = true; } D.was = on;
+    }
+    this.wheel = 0; if (this.thrust <= .03 && this.thrust > 0) { for (const H of Hands) if (H.held) { GrabSystem.release(H, true); this.mouse[H.side] = false; } this.thrust = 0; }
+    // デバッグ専用の歩行。VRでは呼ばれない
+    let x = (K.KeyD ? 1 : 0) - (K.KeyA ? 1 : 0), z = (K.KeyS ? 1 : 0) - (K.KeyW ? 1 : 0); const l = Math.hypot(x, z), V = P.vel;
+    if (!hold && (l > 0 || P.grounded)) { const c = Math.cos(L.yaw), s = Math.sin(L.yaw), q = l ? 4.4 / l : 0, wx = (c * x + s * z) * q, wz = (-s * x + c * z) * q; let ax = wx - V[0], az = wz - V[2]; const a = Math.hypot(ax, az), m = (P.grounded ? 30 : 8) * dt; if (a > m) { ax *= m / a; az *= m / a; } V[0] += ax; V[2] += az; }
+    if (this.jump) { this.jump = false; const H = Hands[0].contact ? Hands[0] : Hands[1].contact ? Hands[1] : null; if (P.grounded) V[1] = Math.max(V[1], 5.4); else if (H) { vmad(V, V, H.n, 3.6); V[1] = Math.max(V[1], 4.4); for (const h of Hands) h.contact = false; this.mouse[0] = this.mouse[1] = false; P.wallJumpT = 0; } }
+  },
+  /** PC専用: 伸ばした手を、視線の先の物体か面に触れる位置で止める。o は頭からの相対位置 */
+  aim(o) {
+    const P = Player; let best = null, bt = 9; const L = vlen(o); if (L < 1e-4) return;
+    for (const b of Physics.objs) { if (b.lod) continue; for (let k = 1; k <= 12; k++) { const t = k / 12; if (t >= bt) break; if (Collision.sdf(b.col, P.head[0] + o[0] * t, P.head[1] + o[1] * t, P.head[2] + o[2] * t) < .1) { best = b; bt = t; break; } } }
+    if (best) { vscale(o, o, bt); return; }
+    vcopy(_h1, P.head); vadd(_h2, P.head, o); if (Collision.sweep(_h1, _h2, HAND_R, .002, P.list, P.n)) { o[0] = _h1[0] - Collision.nx * .012 - P.head[0]; o[1] = _h1[1] - Collision.ny * .012 - P.head[1]; o[2] = _h1[2] - Collision.nz * .012 - P.head[2]; }
+  },
+  pcAfter() { for (const H of Hands) if (!H.active) { Player.toWorld(H.pos, H.local); vcopy(H.posPrev, H.pos); } }
+};
+
+/* ============================================================================
+   DEBUG  -  表示値の集約 (PCのHUDとVRパネルで共用)
+   ========================================================================== */
+const Debug = {
+  rows: ['FPS', 'Frame Time', 'Player Velocity', 'Left Hand Velocity', 'Right Hand Velocity', 'Contacts', 'Physics Objects', 'Physics LOD', 'Substeps', 'Quality', 'Draw Calls', 'Climbing', 'Grounded', 'Left Hand', 'Right Hand'],
+  hand(H) { if (APP.mode === 'pc' && !H.active) return 'ready'; if (!H.connected) return 'disconnected'; if (!H.active) return 'no tracking'; if (H.held) return 'hold ' + H.held.kind; if (H.contact) return H.mat.name + ' μ' + H.mu.toFixed(2); return H.tracked ? 'tracked' : 'predicted'; },
+  climb() { const P = Player; return P.wallJumpT < .6 ? 'WALL JUMP' : P.climbing ? (Climbing.corner ? 'CORNER' : 'YES') : 'no'; },
+  value(i) {
+    const P = Player, X = Physics; switch (i) {
+      case 0: return Performance.fps.toFixed(0); case 1: return Performance.frameMs.toFixed(1) + ' ms (cpu ' + Performance.cpuMs.toFixed(1) + ')'; case 2: return P.speed.toFixed(2) + ' m/s'; case 3: return vlen(Hands[0].lv).toFixed(2) + ' m/s'; case 4: return vlen(Hands[1].lv).toFixed(2) + ' m/s'; case 5: return String(P.contacts);
+      case 6: return X.active + ' active / ' + X.objs.length; case 7: return X.lodN[0] + ' / ' + X.lodN[1] + ' / ' + X.lodN[2]; case 8: return String(X.steps); case 9: return ['low', 'mid', 'high'][Performance.quality]; case 10: return String(Renderer.draws); case 11: return this.climb(); case 12: return P.grounded ? 'YES' : 'no'; case 13: return this.hand(Hands[0]); default: return this.hand(Hands[1]);
+    }
+  }
+};
+
+/* ============================================================================
+   UI  -  メニュー(DOM) / PC HUD(DOM) / VR空間パネル(テクスチャ)
+   ========================================================================== */
+const $ = id => document.getElementById(id);
+const PW = 512, PH = 640, PM = [.3, .375];
+const UI = {
+  debug: true, panel: false, hudCells: [], toastT: 0, toastMsg: '', acc: 9, c: null, g: null, board: null, texPanel: null, texBoard: null, dirty: true, hover: -1, cur: [0, 0, 0], pm: mat(), bm: mat(), ppos: V3(), pq: Q4(), prevZ: 1, buttons: [],
+  init() {
+    this.c = document.createElement('canvas'); this.c.width = PW; this.c.height = PH; this.g = this.c.getContext('2d'); this.board = document.createElement('canvas'); this.board.width = 1024; this.board.height = 512; this.paintBoard();
+    const hud = $('hud'); for (const r of Debug.rows) { const a = document.createElement('span'), b = document.createElement('span'); a.textContent = r; b.textContent = '-'; hud.append(a, b); this.hudCells.push(b.firstChild); }
+    $('btnVR').addEventListener('click', () => { Sound.start(); XRManager.enter(); }); $('btnPC').addEventListener('click', () => { if (XRManager.busy) return; Sound.start(); APP.start('pc'); }); $('btnBack').addEventListener('click', () => APP.toMenu('PCモードを終了しました。'));
+    qyaw(_iq, BOARD_YAW); vset(_a, 0, 0, .052); qrot(_a, _iq, _a); vadd(_a, _a, BOARD); mfromRT(this.bm, _iq, _a);
+  },
+  status(s, bad = false) { const e = $('status'); e.textContent = s; e.classList.toggle('bad', bad); }, progress(p) { document.querySelector('#bar i').style.transform = 'scaleX(' + clamp(p, 0, 1) + ')'; },
+  menu(on) { $('menu').hidden = !on; $('cross').hidden = on; if (on) { $('hud').hidden = $('pause').hidden = $('toast').hidden = true; } else $('hud').hidden = !(this.debug && APP.mode === 'pc'); },
+  pause(on) { $('pause').hidden = !on; }, setDebug(v) { this.debug = v; $('hud').hidden = !(v && APP.mode === 'pc'); this.acc = 9; }, togglePanel(v = !this.panel) { this.panel = v; this.acc = 9; this.prevZ = 1; },
+  toast(s, sec) { this.toastMsg = s; this.toastT = sec; this.acc = 9; if (APP.mode === 'pc') { $('toast').textContent = s; $('toast').hidden = false; } },
+  font: '"Segoe UI","Noto Sans CJK JP","Yu Gothic UI",sans-serif',
+  paintBoard() {
+    const g = this.board.getContext('2d'), F = this.font; g.fillStyle = '#1b160f'; g.fillRect(0, 0, 1024, 512); g.fillStyle = '#ffc933'; g.fillRect(0, 0, 1024, 150); g.fillStyle = '#1b160f'; g.font = '900 84px ' + F; g.textBaseline = 'middle'; g.fillText('APE PLAYGROUND VR', 40, 80, 944);
+    const L = [['進む', '床に手をつけて、後ろへかく'], ['登る', '壁に手をつけて、下へ引く。左右交互に'], ['跳ぶ', '壁や床を強く押して、手を離す'], ['つかむ', 'グリップを握る。振って離すと投げる'], ['メニュー', '左手の X / Y ボタン']]; L.forEach((l, i) => { const y = 200 + i * 63; g.fillStyle = '#ffc933'; g.font = '800 38px ' + F; g.fillText(l[0], 40, y); g.fillStyle = '#f3efe2'; g.font = '500 36px ' + F; g.fillText(l[1], 235, y, 760); });
+  },
+  createTextures(gl) {
+    const mk = (w, h, src, mip) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); if (mip) gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+    this.texBoard = mk(1024, 512, this.board, true); this.texPanel = mk(PW, PH, this.c, false); this.acc = 9;
+  },
+  paintPanel() {
+    const g = this.g, F = this.font, B = this.buttons; B.length = 0; g.fillStyle = '#17130d'; g.fillRect(0, 0, PW, PH); g.fillStyle = '#ffc933'; g.fillRect(0, 0, PW, 62); g.fillStyle = '#17130d'; g.textBaseline = 'middle'; g.textAlign = 'left'; g.font = '900 34px ' + F; g.fillText('APE PLAYGROUND VR', 18, 33);
+    const V = XRManager.session, rows = [['FPS', Debug.value(0) + ' / ' + Math.round(1 / Performance.target)], ['VR', V ? V.visibilityState : 'off'], ['Left Hand', Debug.value(13)], ['Right Hand', Debug.value(14)], ['Velocity', Debug.value(2)], ['Climbing', Debug.value(11)], ['Grounded', Debug.value(12)], ['バナナ', World.fruitGot + ' / ' + World.fruits.length + '   ' + (World.clearT || Math.max(0, APP.time - World.startT)).toFixed(0) + ' 秒']];
+    const dbg = this.debug, all = dbg ? rows.concat([['Frame', Debug.value(1)], ['Hand L / R', vlen(Hands[0].lv).toFixed(1) + ' / ' + vlen(Hands[1].lv).toFixed(1) + ' m/s'], ['Contacts', Debug.value(5) + '   step ' + Debug.value(8)], ['Objects', Debug.value(6)], ['LOD / draw', Debug.value(7) + '   ' + Debug.value(10)]]) : rows, lh = dbg ? 27 : 40; g.font = '600 ' + (dbg ? 21 : 26) + 'px ' + F;
+    all.forEach((r, i) => { const y = 84 + i * lh; g.fillStyle = '#a39f90'; g.fillText(r[0], 20, y); g.fillStyle = '#f3efe2'; g.fillText(r[1], 200, y, 298); });
+    const add = (x, y, w, id, label, hot) => { const i = B.length; B.push({ x, y, w, h: 54, id }); g.fillStyle = this.hover === i ? '#fff3c8' : hot ? '#ffc933' : '#3a3224'; g.fillRect(x, y, w, 54); g.fillStyle = this.hover === i || hot ? '#17130d' : '#f3efe2'; g.font = '800 23px ' + F; g.textAlign = 'center'; g.fillText(label, x + w / 2, y + 28, w - 12); g.textAlign = 'left'; };
+    add(16, 446, 232, 'debug', 'Debug ' + (dbg ? 'ON' : 'OFF'), dbg); add(264, 446, 232, 'turn', '回転 ' + (InputManager.smooth ? 'なめらか' : '30度'), false); add(16, 510, 232, 'home', 'スポーンへ', false);
+    if (XRManager.rates && XRManager.rates.includes(90)) add(264, 510, 232, 'hz', XRManager.hz + ' Hz', XRManager.hz === 90); else add(264, 510, 232, 'reset', '物を戻す', false); add(16, 574, 480, 'exit', 'Exit VR', false);
+  },
+  press(id) {
+    Hands[1].pulse(.6, 40); Sound.thud(MAT.wood, 1.5); this.acc = 9;
+    if (id === 'debug') this.setDebug(!this.debug); else if (id === 'turn') InputManager.smooth = !InputManager.smooth; else if (id === 'home') Player.respawn(); else if (id === 'reset') Physics.reset(); else if (id === 'hz') XRManager.setHz(XRManager.hz === 90 ? 72 : 90); else if (id === 'exit') XRManager.end();
+  },
+  update(dt) {
+    if (this.toastT > 0) { this.toastT -= dt; if (this.toastT <= 0) { $('toast').hidden = true; this.acc = 9; } }
+    this.acc += dt; const due = this.acc > .25;
+    if (APP.mode === 'pc') { if (due && this.debug) { this.acc = 0; for (let i = 0; i < this.hudCells.length; i++) { const s = Debug.value(i), n = this.hudCells[i]; if (n.data !== s) n.data = s; } } return; }
+    if (!this.panel) return; const L = Hands[0], R = Hands[1], P = Player; if (!L.connected) { this.panel = false; return; }
+    // 左手の上に置き、頭の方へ向ける
+    vcopy(this.ppos, L.pos); this.ppos[1] += .25; vsub(_a, P.head, this.ppos); const yaw = Math.atan2(_a[0], _a[2]), pitch = -Math.atan2(_a[1], Math.hypot(_a[0], _a[2])); qyawpitch(this.pq, yaw, pitch); mfromRT(this.pm, this.pq, this.ppos);
+    let hv = -1; this.cur[2] = 0;
+    if (R.active) {
+      qconj(_iq, this.pq); vset(_b, 0, 0, -1); qrot(_b, R.wray, _b); vmad(_c, R.pos, _b, .075); vsub(_c, _c, this.ppos); qrot(_c, _iq, _c); qrot(_b, _iq, _b); // 指先と視線をパネル座標へ
+      const poke = _c[2] < .012 && _c[2] > -.05 && this.prevZ > .012 && this.prevZ < .2; this.prevZ = _c[2]; let x = _c[0], y = _c[1]; const near = Math.abs(_c[2]) < .06; if (!near && _b[2] < -.05 && _c[2] > 0) { const k = -_c[2] / _b[2]; x += _b[0] * k; y += _b[1] * k; }
+      const u = x / PM[0] + .5, v = y / PM[1] + .5; if (u >= 0 && u <= 1 && v >= 0 && v <= 1 && _c[2] > -.05) { this.cur[0] = u; this.cur[1] = v; this.cur[2] = 1; const px = u * PW, py = (1 - v) * PH; for (let i = 0; i < this.buttons.length; i++) { const b = this.buttons[i]; if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) hv = i; } if (hv >= 0 && (poke || (R.trigger > .6 && R.trigPrev <= .6))) this.press(this.buttons[hv].id); }
+    }
+    if (hv !== this.hover) { this.hover = hv; this.dirty = true; } if (due || this.dirty) { this.acc = due ? 0 : this.acc; this.dirty = false; this.paintPanel(); this.upload = true; }
+  },
+  quad(gl, G, v, m, w, h, tex, cur) { gl.uniformMatrix4fv(G.u.uVP, false, v.vp); gl.uniformMatrix4fv(G.u.uM, false, m); gl.uniform4f(G.u.uR, w, h, 0, 0); gl.uniform4f(G.u.uCur, cur ? cur[0] : 0, cur ? cur[1] : 0, cur ? cur[2] : 0, 0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); },
+  draw(gl, G, v) {
+    let n = 0; const near = vdist(v.cam, BOARD) < 26, pan = this.panel && APP.mode === 'vr'; if (!near && !pan) return 0; gl.useProgram(G.p); gl.uniform1i(G.u.uTex, 0); gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(Renderer.vao.empty); gl.disable(gl.BLEND);
+    if (this.upload) { this.upload = false; gl.bindTexture(gl.TEXTURE_2D, this.texPanel); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.c); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); }
+    if (near) { this.quad(gl, G, v, this.bm, 1.92, .96, this.texBoard, null); n++; } if (pan) { this.quad(gl, G, v, this.pm, PM[0], PM[1], this.texPanel, this.cur); n++; } return n;
+  }
+};
+
+/* ============================================================================
+   APP  -  状態遷移とメインループ。requestAnimationFrame は常に1系統だけ動く
+   ========================================================================== */
+const APP = {
+  mode: 'load', time: 0, dt: 1 / 72, last: 0, token: 0, errors: 0,
+  async boot() {
+    const wait = () => new Promise(r => setTimeout(r, 0)), step = async (p, s) => { UI.progress(p); UI.status(s); await wait(); };
+    try {
+      UI.init(); await step(.1, '遊び場を組み立てています'); World.define(); Physics.define(); await step(.3, '光と影を計算しています'); World.buildMeshes(); await step(.65, '質感を作っています'); Renderer.init($('view')); InputManager.init($('view')); await step(.9, 'VR対応を確認しています');
+      const msg = await XRManager.check(); $('btnVR').disabled = !XRManager.supported; UI.progress(1); UI.status(msg); $('actions').hidden = false; this.mode = 'menu'; if (navigator.xr) navigator.xr.addEventListener('devicechange', async () => { if (this.mode !== 'menu' || XRManager.busy) return; const m = await XRManager.check(); $('btnVR').disabled = !XRManager.supported; if (this.mode === 'menu') UI.status(m); });
+      window.addEventListener('resize', () => { if (this.mode === 'pc') Renderer.resize(); });
+    } catch (e) { UI.status('起動できませんでした。' + (e && e.message || e), true); }
+  },
+  start(mode) {
+    this.mode = mode; const tk = ++this.token; this.last = 0; this.errors = 0; InputManager.reset(); Physics.reset(); World.resetRun(0); this.time = 0; UI.panel = false; UI.debug = true; UI.toastT = 0; for (const H of Hands) H.drop();
+    UI.menu(false); Performance.reset(mode === 'vr' ? 1 / (XRManager.hz || 72) : 1 / 60); Player.climbT = 9; Player.wallJumpT = 9;
+    if (mode === 'pc') { Player.yaw = 0; vset(Player.headL, 0, 1.2, 0); for (const d of InputManager.desk) d.init = false; Player.respawn(); UI.pause(true); Renderer.resize(); const loop = t => { if (tk !== this.token) return; requestAnimationFrame(loop); this.tick(t, null); }; requestAnimationFrame(loop); }
+    else { const s = XRManager.session, loop = (t, f) => { if (tk !== this.token || XRManager.session !== s) return; s.requestAnimationFrame(loop); this.tick(t, f); }; s.requestAnimationFrame(loop); }
+  },
+  toMenu(msg) { this.token++; this.mode = 'menu'; if (document.pointerLockElement) document.exitPointerLock(); for (const H of Hands) H.drop(); InputManager.clear(); Sound.stop(); UI.menu(true); UI.status(msg || ''); $('btnVR').disabled = !XRManager.supported; const b = XRManager.supported ? $('btnVR') : $('btnPC'); b.focus({ preventScroll: true }); },
+  /** 例外が出ても次のフレームは必ず続く。物理状態だけ安全な位置へ戻す */
+  tick(t, frame) {
+    const raw = this.last ? clamp((t - this.last) / 1000, .0005, 1) : 1 / 72; this.last = t;
+    try { this.frame(raw, frame); this.errors = 0; } catch (e) { if (this.errors++ === 0) console.warn('[APE] frame recovered:', e); if (this.errors < 4) { for (const H of Hands) { H.contact = false; H.reseat = true; } if (!vfinite(Player.rig) || !vfinite(Player.vel)) Player.respawn(); } else if (this.errors > 240) { if (this.mode === 'vr') XRManager.end(); else this.toMenu('描画エラーが続いたため終了しました。ページを再読み込みしてください。'); } }
+  },
+  frame(raw, frame) {
+    const t0 = performance.now(), dt = Math.min(raw, .05), vr = this.mode === 'vr'; this.dt = dt; let live = true; if (raw < .5) Performance.frame(raw);
+    if (vr) { live = XRManager.session.visibilityState === 'visible'; if (live) this.time += dt; if (!XRManager.read(frame, dt, this.time)) return; if (live) InputManager.vr(dt); } else { live = !document.hidden; this.time += dt; InputManager.pc(dt, this.time); }
+    if (live) { Movement.frame(dt); if (!vr) InputManager.pcAfter(); Physics.frame(dt); GrabSystem.update(dt); World.update(this.time); if (this.mode === 'menu') return; Renderer.simulate(dt); Sound.update(Player.speed); }
+    else { Player.toWorld(Player.head, Player.headL); }
+    UI.update(dt); if (vr && !XRManager.session) return;
+    if (vr) { XRManager.views(); Renderer.render(XRManager.layer.framebuffer, this.time); }
+    else { const v = Renderer.views[0], c = Renderer.canvas, P = Player; Renderer.nViews = 1; v.x = v.y = 0; v.w = c.width; v.h = c.height; mpersp(v.proj, 1.25, c.width / Math.max(1, c.height), .04, 260); mfromRT(_rm, P.headQ, P.head); minvRigid(v.view, _rm); mmul(v.vp, v.proj, v.view); vcopy(v.cam, P.head); Renderer.render(null, this.time); }
+    Performance.cpuMs = lerp(Performance.cpuMs, performance.now() - t0, .1);
+  }
+};
+window.addEventListener('pagehide', () => XRManager.end());
+// 開発者コンソールから状態を確認するための参照
+window.APE = { APP, Renderer, XRManager, InputManager, Player, Hands, Physics, Collision, Movement, Climbing, GrabSystem, World, UI, Performance, Debug };
+APP.boot();
+})();
+</script>
+</body>
+</html>
